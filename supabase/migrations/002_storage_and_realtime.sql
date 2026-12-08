@@ -21,19 +21,22 @@ VALUES (
 )
 ON CONFLICT (id) DO NOTHING;
 
--- Storage RLS Policies
+-- Storage RLS Policies (idempotent)
+DROP POLICY IF EXISTS "Civic media is publicly viewable" ON storage.objects;
 CREATE POLICY "Civic media is publicly viewable"
   ON storage.objects FOR SELECT
   USING (bucket_id = 'civic-media');
 
+DROP POLICY IF EXISTS "Authenticated users can upload civic media" ON storage.objects;
 CREATE POLICY "Authenticated users can upload civic media"
   ON storage.objects FOR INSERT
   WITH CHECK (
     bucket_id = 'civic-media'
-    AND auth.role() = 'authenticated'
+    AND auth.uid() IS NOT NULL
     AND (storage.foldername(name))[1] = auth.uid()::text
   );
 
+DROP POLICY IF EXISTS "Users can delete own civic media" ON storage.objects;
 CREATE POLICY "Users can delete own civic media"
   ON storage.objects FOR DELETE
   USING (
@@ -41,9 +44,19 @@ CREATE POLICY "Users can delete own civic media"
     AND auth.uid()::text = (storage.foldername(name))[1]
   );
 
--- Enable Supabase Realtime on live civic tables
-ALTER PUBLICATION supabase_realtime ADD TABLE public.civic_issues;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.reports;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.issue_updates;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.comments;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+-- Enable Supabase Realtime on live civic tables safely (idempotent)
+DO $$
+DECLARE
+  tbl TEXT;
+  tables TEXT[] := ARRAY['civic_issues', 'reports', 'issue_updates', 'comments', 'notifications'];
+BEGIN
+  FOREACH tbl IN ARRAY tables LOOP
+    BEGIN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+      WHEN undefined_object THEN NULL;
+    END;
+  END LOOP;
+END;
+$$;

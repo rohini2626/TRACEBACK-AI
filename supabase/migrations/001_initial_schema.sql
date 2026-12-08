@@ -263,6 +263,7 @@ RETURNS BOOLEAN
 LANGUAGE SQL
 STABLE
 SECURITY DEFINER
+SET search_path = public
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles
@@ -274,6 +275,7 @@ CREATE OR REPLACE FUNCTION public.recompute_issue_counts(target_issue_id UUID)
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 BEGIN
   UPDATE public.civic_issues
@@ -312,88 +314,127 @@ ALTER TABLE public.user_blocks ENABLE ROW LEVEL SECURITY;
 
 -- Profiles: public can read non-sensitive fields (handled in API projection),
 -- authenticated users can read profiles and update only their own non-role fields.
+DROP POLICY IF EXISTS "Profiles readable by everyone" ON public.profiles;
 CREATE POLICY "Profiles readable by everyone"
   ON public.profiles FOR SELECT USING (TRUE);
 
+DROP POLICY IF EXISTS "Users insert own profile" ON public.profiles;
 CREATE POLICY "Users insert own profile"
   ON public.profiles FOR INSERT WITH CHECK (auth.uid() = id);
 
+DROP POLICY IF EXISTS "Users update own profile" ON public.profiles;
 CREATE POLICY "Users update own profile"
   ON public.profiles FOR UPDATE USING (auth.uid() = id);
 
 -- Civic issues: publicly readable; authenticated non-suspended users can insert;
 -- moderators can update any issue.
+DROP POLICY IF EXISTS "Civic issues readable by everyone" ON public.civic_issues;
 CREATE POLICY "Civic issues readable by everyone"
   ON public.civic_issues FOR SELECT USING (TRUE);
 
+DROP POLICY IF EXISTS "Authenticated users create civic issues" ON public.civic_issues;
 CREATE POLICY "Authenticated users create civic issues"
   ON public.civic_issues FOR INSERT WITH CHECK (auth.uid() = created_by);
 
+DROP POLICY IF EXISTS "Moderators update civic issues" ON public.civic_issues;
 CREATE POLICY "Moderators update civic issues"
   ON public.civic_issues FOR UPDATE USING (public.is_moderator(auth.uid()) OR auth.uid() = created_by);
 
 -- Reports: visible reports readable by everyone; authors & moderators can see hidden
+DROP POLICY IF EXISTS "Visible reports readable by everyone" ON public.reports;
 CREATE POLICY "Visible reports readable by everyone"
   ON public.reports FOR SELECT
   USING (is_hidden = FALSE OR auth.uid() = author_id OR public.is_moderator(auth.uid()));
 
+DROP POLICY IF EXISTS "Authenticated users insert own reports" ON public.reports;
 CREATE POLICY "Authenticated users insert own reports"
   ON public.reports FOR INSERT WITH CHECK (auth.uid() = author_id);
 
+DROP POLICY IF EXISTS "Authors or moderators update reports" ON public.reports;
 CREATE POLICY "Authors or moderators update reports"
   ON public.reports FOR UPDATE
   USING (auth.uid() = author_id OR public.is_moderator(auth.uid()));
 
+DROP POLICY IF EXISTS "Authors or moderators delete reports" ON public.reports;
 CREATE POLICY "Authors or moderators delete reports"
   ON public.reports FOR DELETE
   USING (auth.uid() = author_id OR public.is_moderator(auth.uid()));
 
 -- Issue updates
+DROP POLICY IF EXISTS "Issue updates readable by everyone" ON public.issue_updates;
 CREATE POLICY "Issue updates readable by everyone"
   ON public.issue_updates FOR SELECT USING (TRUE);
 
+DROP POLICY IF EXISTS "Authenticated users post issue updates" ON public.issue_updates;
 CREATE POLICY "Authenticated users post issue updates"
   ON public.issue_updates FOR INSERT WITH CHECK (auth.uid() = author_id);
 
+DROP POLICY IF EXISTS "Moderators delete issue updates" ON public.issue_updates;
+CREATE POLICY "Moderators delete issue updates"
+  ON public.issue_updates FOR DELETE USING (public.is_moderator(auth.uid()));
+
 -- Likes / Bookmarks / Followers
+DROP POLICY IF EXISTS "Likes readable by everyone" ON public.report_likes;
 CREATE POLICY "Likes readable by everyone" ON public.report_likes FOR SELECT USING (TRUE);
-CREATE POLICY "Users manage own likes" ON public.report_likes FOR ALL USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users manage own likes" ON public.report_likes;
+CREATE POLICY "Users manage own likes" ON public.report_likes FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users read own bookmarks" ON public.report_bookmarks;
 CREATE POLICY "Users read own bookmarks" ON public.report_bookmarks FOR SELECT USING (auth.uid() = user_id);
-CREATE POLICY "Users manage own bookmarks" ON public.report_bookmarks FOR ALL USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users manage own bookmarks" ON public.report_bookmarks;
+CREATE POLICY "Users manage own bookmarks" ON public.report_bookmarks FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Followers readable by everyone" ON public.issue_followers;
 CREATE POLICY "Followers readable by everyone" ON public.issue_followers FOR SELECT USING (TRUE);
-CREATE POLICY "Users manage own follows" ON public.issue_followers FOR ALL USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users manage own follows" ON public.issue_followers;
+CREATE POLICY "Users manage own follows" ON public.issue_followers FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- Comments
+DROP POLICY IF EXISTS "Visible comments readable" ON public.comments;
 CREATE POLICY "Visible comments readable"
   ON public.comments FOR SELECT
   USING (is_hidden = FALSE OR auth.uid() = author_id OR public.is_moderator(auth.uid()));
 
+DROP POLICY IF EXISTS "Authenticated users create comments" ON public.comments;
 CREATE POLICY "Authenticated users create comments"
   ON public.comments FOR INSERT WITH CHECK (auth.uid() = author_id);
 
+DROP POLICY IF EXISTS "Authors or moderators update comments" ON public.comments;
 CREATE POLICY "Authors or moderators update comments"
   ON public.comments FOR UPDATE USING (auth.uid() = author_id OR public.is_moderator(auth.uid()));
 
+DROP POLICY IF EXISTS "Authors or moderators delete comments" ON public.comments;
+CREATE POLICY "Authors or moderators delete comments"
+  ON public.comments FOR DELETE USING (auth.uid() = author_id OR public.is_moderator(auth.uid()));
+
 -- Notifications: private to owner
+DROP POLICY IF EXISTS "Users read own notifications" ON public.notifications;
 CREATE POLICY "Users read own notifications"
   ON public.notifications FOR SELECT USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users update own notifications" ON public.notifications;
 CREATE POLICY "Users update own notifications"
   ON public.notifications FOR UPDATE USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users delete own notifications" ON public.notifications;
+CREATE POLICY "Users delete own notifications"
+  ON public.notifications FOR DELETE USING (auth.uid() = user_id);
+
 -- Moderation flags: reporter sees own; moderators see all
+DROP POLICY IF EXISTS "Moderators or reporters view flags" ON public.moderation_flags;
 CREATE POLICY "Moderators or reporters view flags"
   ON public.moderation_flags FOR SELECT
   USING (auth.uid() = reporter_id OR public.is_moderator(auth.uid()));
 
+DROP POLICY IF EXISTS "Authenticated users create flags" ON public.moderation_flags;
 CREATE POLICY "Authenticated users create flags"
   ON public.moderation_flags FOR INSERT WITH CHECK (auth.uid() = reporter_id);
 
+DROP POLICY IF EXISTS "Moderators update flags" ON public.moderation_flags;
 CREATE POLICY "Moderators update flags"
   ON public.moderation_flags FOR UPDATE USING (public.is_moderator(auth.uid()));
 
 -- User blocks: private to blocker
+DROP POLICY IF EXISTS "Users manage own blocks" ON public.user_blocks;
 CREATE POLICY "Users manage own blocks"
-  ON public.user_blocks FOR ALL USING (auth.uid() = blocker_id);
+  ON public.user_blocks FOR ALL USING (auth.uid() = blocker_id) WITH CHECK (auth.uid() = blocker_id);

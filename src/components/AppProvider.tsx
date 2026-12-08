@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { UserProfile } from "@/types/civic";
 import type { RealtimeEvent } from "@/lib/realtime/bus";
+import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 interface AppContextValue {
   user: UserProfile | null;
@@ -86,6 +87,94 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const emit = (evt: RealtimeEvent) => {
+      if (evt.type === "notification:created") {
+        refreshSession();
+      }
+      for (const listener of listenersRef.current) {
+        listener(evt);
+      }
+    };
+
+    // In production Supabase mode, subscribe to Supabase Realtime postgres_changes
+    // (works across distributed Vercel serverless instances)
+    const supabase = authMode === "supabase" ? getSupabaseBrowserClient() : null;
+    if (supabase) {
+      const channel = supabase
+        .channel("traceback-civic-live")
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "reports" },
+          (payload) => {
+            emit({
+              type: "report:created",
+              issueId: payload.new?.issue_id as string | undefined,
+              reportId: payload.new?.id as string | undefined,
+              payload: payload.new ?? {},
+              timestamp: new Date().toISOString(),
+            });
+          }
+        )
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "civic_issues" },
+          (payload) => {
+            emit({
+              type: "issue:updated",
+              issueId: payload.new?.id as string | undefined,
+              payload: payload.new ?? {},
+              timestamp: new Date().toISOString(),
+            });
+          }
+        )
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "issue_updates" },
+          (payload) => {
+            emit({
+              type: "update:created",
+              issueId: payload.new?.issue_id as string | undefined,
+              payload: payload.new ?? {},
+              timestamp: new Date().toISOString(),
+            });
+          }
+        )
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "comments" },
+          (payload) => {
+            emit({
+              type: "comment:created",
+              issueId: payload.new?.issue_id as string | undefined,
+              reportId: payload.new?.report_id as string | undefined,
+              payload: payload.new ?? {},
+              timestamp: new Date().toISOString(),
+            });
+          }
+        )
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "notifications" },
+          (payload) => {
+            emit({
+              type: "notification:created",
+              userId: payload.new?.user_id as string | undefined,
+              payload: payload.new ?? {},
+              timestamp: new Date().toISOString(),
+            });
+          }
+        )
+        .subscribe((status) => {
+          setRealtimeConnected(status === "SUBSCRIBED");
+        });
+
+      return () => {
+        supabase.removeChannel(channel);
+        setRealtimeConnected(false);
+      };
+    }
+
+    // In local dev mode, subscribe to in-process SSE stream
     const es = new EventSource("/api/realtime/stream");
     es.addEventListener("connected", () => {
       setRealtimeConnected(true);
@@ -93,12 +182,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener("civic", (msg) => {
       try {
         const evt = JSON.parse((msg as MessageEvent).data) as RealtimeEvent;
-        if (evt.type === "notification:created") {
-          refreshSession();
-        }
-        for (const listener of listenersRef.current) {
-          listener(evt);
-        }
+        emit(evt);
       } catch {
         // ignore parse errors
       }
@@ -110,7 +194,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       es.close();
       setRealtimeConnected(false);
     };
-  }, [refreshSession]);
+  }, [authMode, refreshSession]);
 
   const subscribeRealtime = useCallback((listener: (event: RealtimeEvent) => void) => {
     listenersRef.current.add(listener);
