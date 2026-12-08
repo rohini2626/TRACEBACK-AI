@@ -92,11 +92,14 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     process.env.ENABLE_DEV_MODE = "true";
 
+    const uniquePrefix = `newcitizen${Date.now()}`;
+    const testEmail = `${uniquePrefix}@example.com`;
+
     const reqRes = await otpRequestPost(
       new Request("http://localhost:3106/api/auth/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channel: "email", email: "newcitizen@example.com" }),
+        body: JSON.stringify({ channel: "email", email: testEmail }),
       })
     );
     expect(reqRes.status).toBe(200);
@@ -109,7 +112,7 @@ describe("Production readiness & dev-bypass lockout checks", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           channel: "email",
-          email: "newcitizen@example.com",
+          email: testEmail,
           code: reqJson.devOtpPreview,
         }),
       })
@@ -122,7 +125,7 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     };
     expect(verifyJson.ok).toBe(true);
     expect(verifyJson.needsProfileCompletion).toBe(true);
-    expect(verifyJson.profile?.displayName).toBe("newcitizen");
-    expect(verifyJson.profile?.email).toBe("newcitizen@example.com");
+    expect(verifyJson.profile?.displayName).toBe(uniquePrefix);
+    expect(verifyJson.profile?.email).toBe(testEmail);
   });
 });
