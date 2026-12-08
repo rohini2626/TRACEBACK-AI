@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-page: #f7f7f4;
+  --bg-card: #ffffff;
+  --bg-subtle: #f0efe9;
+  --text-primary: #14171a;
+  --text-secondary: #535b62;
+  --border-subtle: #e4e3dc;
+  --accent: #0f52ba;
+  --accent-soft: #eef4ff;
+}
+
+.dark {
+  --bg-page: #0e1013;
+  --bg-card: #16191e;
+  --bg-subtle: #1e2229;
+  --text-primary: #f1f3f5;
+  --text-secondary: #9ba3ab;
+  --border-subtle: #262b33;
+  --accent: #4d8dff;
+  --accent-soft: #172338;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+.civic-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 1rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.civic-card:hover {
+  border-color: color-mix(in srgb, var(--border-subtle) 60%, var(--accent) 40%);
+}
+
+@keyframes pulse-soft {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
