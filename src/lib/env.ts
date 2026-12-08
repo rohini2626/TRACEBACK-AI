@@ -46,7 +46,9 @@ function cleanEnv(value: string | undefined): string | null {
 
 export function getRuntimeConfig(): RuntimeConfig {
   const supabaseUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL);
-  const supabaseAnonKey = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const supabaseAnonKey =
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ??
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
   const supabaseServiceRoleKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
   const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey);
 
@@ -95,7 +97,9 @@ export function getProductionReadiness(): ProductionReadinessReport {
   const missingOptional: string[] = [];
 
   if (!cfg.supabaseUrl) missingRequired.push("NEXT_PUBLIC_SUPABASE_URL");
-  if (!cfg.supabaseAnonKey) missingRequired.push("NEXT_PUBLIC_SUPABASE_ANON_KEY");
+  if (!cfg.supabaseAnonKey) {
+    missingRequired.push("NEXT_PUBLIC_SUPABASE_ANON_KEY (or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)");
+  }
   if (!cfg.supabaseServiceRoleKey) missingRequired.push("SUPABASE_SERVICE_ROLE_KEY");
   if (!cfg.hasStrongSessionSecret) missingRequired.push("APP_SESSION_SECRET (32+ chars)");
   if (cfg.isDevModeEnabled && (cfg.isDeployedProduction || cfg.isProduction)) {

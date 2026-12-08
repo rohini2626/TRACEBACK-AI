@@ -1,5 +1,6 @@
 # Supabase CLI Project Configuration for Traceback AI
-project_id = "traceback-ai"
+# Region: South Asia (Mumbai)
+project_id = "ffpjirahmjustqttitn"
 
 [api]
 enabled = true
@@ -14,8 +15,11 @@ major_version = 15
 
 [auth]
 enabled = true
-site_url = "http://localhost:3000"
-additional_redirect_urls = ["https://localhost:3000", "http://localhost:3000/auth/callback"]
+site_url = "http://localhost:3106"
+additional_redirect_urls = [
+  "http://localhost:3106/auth/callback",
+  "http://localhost:3000/auth/callback"
+]
 enable_signup = true
 
 [auth.email]
