@@ -84,6 +84,9 @@ export function ReportCard({
       const data = (await res.json()) as { liked: boolean; likeCount: number };
       setLiked(data.liked);
       setLikeCount(data.likeCount);
+      setActionMsg(data.liked ? "Marked as supported." : "Support removed.");
+    } else {
+      setActionMsg("Could not update support vote.");
     }
   };
 
@@ -96,6 +99,9 @@ export function ReportCard({
     if (res.ok) {
       const data = (await res.json()) as { bookmarked: boolean };
       setBookmarked(data.bookmarked);
+      setActionMsg(data.bookmarked ? "Saved to your bookmarks." : "Removed from bookmarks.");
+    } else {
+      setActionMsg("Could not update bookmark.");
     }
   };
 
@@ -137,7 +143,11 @@ export function ReportCard({
       setCommentDraft("");
       setReplyTo(null);
       setCommentCount((c) => c + 1);
+      setActionMsg("Comment posted.");
       await loadComments();
+    } else {
+      const err = (await res.json()) as { error?: string };
+      setActionMsg(err.error ?? "Failed to post comment.");
     }
   };
 
@@ -177,7 +187,11 @@ export function ReportCard({
     });
     if (res.ok) {
       setEditing(false);
+      setActionMsg("Report changes saved.");
       onMutated?.();
+    } else {
+      const err = (await res.json()) as { error?: string };
+      setActionMsg(err.error ?? "Failed to save changes.");
     }
   };
 
@@ -185,7 +199,11 @@ export function ReportCard({
     if (!confirm("Delete this report? This action cannot be undone.")) return;
     const res = await fetch(`/api/reports/${report.id}`, { method: "DELETE" });
     if (res.ok) {
+      setActionMsg("Report deleted.");
       onMutated?.();
+    } else {
+      const err = (await res.json()) as { error?: string };
+      setActionMsg(err.error ?? "Could not delete report.");
     }
   };
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -28,8 +28,10 @@ import {
 } from "@/types/civic";
 import { useApp } from "@/components/AppProvider";
 import { InteractiveCivicMap } from "@/components/InteractiveCivicMap";
+import { buildCivicRoutingSuggestion } from "@/lib/ai/civic-routing";
 
 export default function IssueDetailPage() {
+  const router = useRouter();
   const { id } = useParams<{ id: string }>();
   const { user, subscribeRealtime } = useApp();
 
@@ -138,6 +140,31 @@ export default function IssueDetailPage() {
     });
     if (res.ok) {
       setFeedback("Incorrect duplicate match flagged for moderator review.");
+    } else {
+      const err = (await res.json()) as { error?: string };
+      setFeedback(err.error ?? "Unable to submit duplicate flag.");
+    }
+  };
+
+  const handleSplitDuplicate = async (reportId: string) => {
+    if (!user) {
+      setFeedback("Sign in to split a report into its own issue.");
+      return;
+    }
+    setFeedback(null);
+    const res = await fetch(`/api/reports/${reportId}/unlink-issue`, {
+      method: "POST",
+    });
+    const data = (await res.json()) as { error?: string; issue?: { id: string } };
+    if (!res.ok) {
+      setFeedback(data.error ?? "Could not split report from this issue.");
+      return;
+    }
+    setFeedback("Report separated into its own civic issue.");
+    if (data.issue?.id) {
+      router.push(`/issues/${data.issue.id}`);
+    } else {
+      fetchIssue();
     }
   };
 
@@ -243,20 +270,42 @@ export default function IssueDetailPage() {
             </div>
           )}
 
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-xs space-y-1">
-            <div className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-              {issue.verifiedAuthorityNote ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              ) : (
-                <ShieldAlert className="h-3.5 w-3.5 text-slate-500" />
-              )}
-              Official Authority Verification
-            </div>
-            <p className="text-slate-600 dark:text-slate-400">
-              {issue.verifiedAuthorityNote
-                ? issue.verifiedAuthorityNote
-                : "No verified municipal or authority response has been recorded yet. Status reflects community reports and moderator review."}
-            </p>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-xs space-y-1.5">
+            {(() => {
+              const routing = buildCivicRoutingSuggestion({
+                category: issue.category,
+                city: issue.city,
+                approximateArea: issue.approximateArea,
+                severity: issue.severity,
+                verifiedAuthorityNote: issue.verifiedAuthorityNote,
+              });
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                      {issue.verifiedAuthorityNote ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <ShieldAlert className="h-3.5 w-3.5 text-slate-500" />
+                      )}
+                      Suggested Authority &amp; Delivery Status
+                    </span>
+                    <span className="rounded-full border border-slate-200 dark:border-slate-700 bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                      {routing.deliveryStatusLabel}
+                    </span>
+                  </div>
+                  <p className="font-medium text-slate-800 dark:text-slate-200">
+                    {routing.suggestedDepartment}
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-400">{routing.routingReason}</p>
+                  <p className="text-slate-600 dark:text-slate-400">
+                    {issue.verifiedAuthorityNote
+                      ? `Official note: ${issue.verifiedAuthorityNote}`
+                      : routing.deliveryDisclaimer}
+                  </p>
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -309,15 +358,28 @@ export default function IssueDetailPage() {
                     </span>
                   )}
                 </div>
-                {index > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleFlagDuplicate(r.id)}
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-rose-600"
-                  >
-                    <Flag className="h-3 w-3" />
-                    Flag wrong match
-                  </button>
+                {reports.length > 1 && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {(user?.id === r.authorId || isMod) && (
+                      <button
+                        type="button"
+                        onClick={() => handleSplitDuplicate(r.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-[var(--bg-subtle)]"
+                      >
+                        Separate issue
+                      </button>
+                    )}
+                    {index > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleFlagDuplicate(r.id)}
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-rose-600"
+                      >
+                        <Flag className="h-3 w-3" />
+                        Flag wrong match
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 

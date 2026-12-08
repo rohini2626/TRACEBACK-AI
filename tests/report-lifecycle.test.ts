@@ -98,4 +98,86 @@ describe("Report lifecycle, community interactions, notifications, and authoriza
     expect(analytics.uniqueIssues).toBe(1);
     expect(analytics.unresolvedIssues).toBe(1);
   });
+
+  it("supports authorId filtering, privacy-safe public author projection, and duplicate match splitting with ownership enforcement", async () => {
+    const userA = await repo.upsertProfile({
+      phone: "+919876500001",
+      email: "usera@example.com",
+      displayName: "Asha",
+    });
+    const userB = await repo.upsertProfile({
+      phone: "+919876500002",
+      email: "userb@example.com",
+      displayName: "Vikram",
+    });
+
+    const first = await repo.createReport({
+      authorId: userA.id,
+      caption: "Burst water pipeline flooding street corner",
+      category: "water_leakage",
+      mediaUrl: "/dev-uploads/pipe1.jpg",
+      mediaType: "image",
+      mediaMime: "image/jpeg",
+      mediaSize: 2048,
+      sha256Hash: "same-pipe-hash",
+      perceptualHash: null,
+      colorHistogram: null,
+      aiAnalysis: null,
+      textEmbedding: null,
+      approximateArea: "Koramangala",
+      city: "Bengaluru",
+      lat: 12.9352,
+      lng: 77.6245,
+      shareExactLocation: false,
+    });
+
+    // Public author never exposes private phone/email
+    expect((first.report.author as unknown as Record<string, unknown>).phone).toBeUndefined();
+    expect((first.report.author as unknown as Record<string, unknown>).email).toBeUndefined();
+
+    const second = await repo.createReport({
+      authorId: userB.id,
+      caption: "Same burst pipe leaking continuously",
+      category: "water_leakage",
+      mediaUrl: "/dev-uploads/pipe2.jpg",
+      mediaType: "image",
+      mediaMime: "image/jpeg",
+      mediaSize: 2048,
+      sha256Hash: "same-pipe-hash",
+      perceptualHash: null,
+      colorHistogram: null,
+      aiAnalysis: null,
+      textEmbedding: null,
+      approximateArea: "Koramangala",
+      city: "Bengaluru",
+      lat: 12.9352,
+      lng: 77.6245,
+      shareExactLocation: false,
+    });
+
+    expect(second.matchedExistingIssue).toBe(true);
+    expect(second.issue.id).toBe(first.issue.id);
+    expect(second.issue.uniqueReporterCount).toBe(2);
+
+    // Filter own reports via authorId
+    const userBReports = await repo.listReports({ authorId: userB.id });
+    expect(userBReports.length).toBe(1);
+    expect(userBReports[0].id).toBe(second.report.id);
+
+    // Third unrelated user cannot unlink userB's report
+    const userC = await repo.upsertProfile({ phone: "+919876500003", displayName: "Neha" });
+    await expect(
+      repo.unlinkReportToNewIssue(second.report.id, userC.id, false)
+    ).rejects.toThrow("Forbidden");
+
+    // Author userB can split their report into its own standalone civic issue
+    const splitResult = await repo.unlinkReportToNewIssue(second.report.id, userB.id, false);
+    expect(splitResult).not.toBeNull();
+    expect(splitResult!.issue.id).not.toBe(first.issue.id);
+    expect(splitResult!.report.matchType).toBe("original");
+
+    const updatedFirstIssue = await repo.getIssueDetail(first.issue.id);
+    expect(updatedFirstIssue?.issue.uniqueReporterCount).toBe(1);
+    expect(updatedFirstIssue?.reports.length).toBe(1);
+  });
 });

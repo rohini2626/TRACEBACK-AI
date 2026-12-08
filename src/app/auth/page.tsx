@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { KeyRound, Mail, Phone, ShieldCheck } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
@@ -8,12 +8,16 @@ import { AddressAutocomplete } from "@/components/AddressAutocomplete";
 
 export default function AuthPage() {
   const router = useRouter();
-  const { authMode, refreshSession } = useApp();
+  const { authMode, phoneOtpEnabled, refreshSession } = useApp();
+  const isPhoneUnavailable = authMode === "supabase" && !phoneOtpEnabled;
   const [channel, setChannel] = useState<"email" | "phone">("email");
   const [step, setStep] = useState<"identifier" | "verify">("identifier");
+  const [countryCode, setCountryCode] = useState("+91");
   const [phone, setPhone] = useState("");
+  const [submittedIdentifier, setSubmittedIdentifier] = useState("");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [displayName, setDisplayName] = useState("");
   const [homeCity, setHomeCity] = useState("");
   const [preferredArea, setPreferredArea] = useState("");
@@ -25,16 +29,50 @@ export default function AuthPage() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  const handleRequestOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("error") === "verification_failed") {
+      setError(
+        "Email verification link expired or could not be verified. Please request a fresh verification code."
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
+  const buildE164Phone = (rawInput: string, dialPrefix: string) => {
+    const digits = rawInput.trim().replace(/[\s\-().]/g, "");
+    if (!digits) return "";
+    if (digits.startsWith("+")) return digits;
+    if (dialPrefix === "custom") return `+${digits}`;
+    if (dialPrefix === "+91" && /^0\d{10}$/.test(digits)) {
+      return `+91${digits.slice(1)}`;
+    }
+    return `${dialPrefix}${digits}`;
+  };
+
+  const sendOtpRequest = async () => {
     setError(null);
     setInfo(null);
     setLoading(true);
     try {
+      const normalizedPhone = buildE164Phone(phone, countryCode);
+      const effectivePrefix = countryCode === "custom" ? "+91" : countryCode;
       const res = await fetch("/api/auth/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(channel === "email" ? { channel, email } : { channel, phone }),
+        body: JSON.stringify(
+          channel === "email"
+            ? { channel, email }
+            : { channel, phone: normalizedPhone, countryCode: effectivePrefix }
+        ),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -47,10 +85,14 @@ export default function AuthPage() {
         setError(data.error ?? "Could not send verification code.");
         return;
       }
-      if (data.phone) setPhone(data.phone);
-      if (data.email) setEmail(data.email);
+      if (data.phone) setSubmittedIdentifier(data.phone);
+      if (data.email) {
+        setEmail(data.email);
+        setSubmittedIdentifier(data.email);
+      }
       setDevPreviewCode(data.devOtpPreview ?? null);
       setInfo(data.message ?? "Verification code sent.");
+      setResendCooldown(60);
       setStep("verify");
     } catch {
       setError("Network error while requesting verification code.");
@@ -59,17 +101,26 @@ export default function AuthPage() {
     }
   };
 
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendOtpRequest();
+  };
+
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
+      const verifyPhone = submittedIdentifier || buildE164Phone(phone, countryCode);
+      const effectivePrefix = countryCode === "custom" ? "+91" : countryCode;
       const res = await fetch("/api/auth/otp/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           channel,
-          ...(channel === "email" ? { email } : { phone }),
+          ...(channel === "email"
+            ? { email: submittedIdentifier || email }
+            : { phone: verifyPhone, countryCode: effectivePrefix }),
           code,
           displayName: displayName.trim() || undefined,
           homeCity: homeCity.trim() || undefined,
@@ -89,7 +140,7 @@ export default function AuthPage() {
         return;
       }
       await refreshSession();
-      router.push(data.needsProfileCompletion ? "/profile" : "/");
+      router.push(data.needsProfileCompletion ? "/profile?tab=settings" : "/");
     } catch {
       setError("Network error while verifying code.");
     } finally {
@@ -135,8 +186,12 @@ export default function AuthPage() {
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {step === "identifier"
-              ? "Verify via Email OTP (works immediately without SMS setup) or Phone OTP."
-              : `Enter the verification code sent to ${channel === "email" ? email : phone}.`}
+              ? isPhoneUnavailable
+                ? "Sign in or create an account with Email OTP. Phone SMS login is currently unavailable."
+                : "Verify via Email OTP (works immediately without SMS setup) or Phone OTP."
+              : channel === "email"
+              ? `Enter the 6-digit verification code sent to ${submittedIdentifier || email}, or click the verification link inside the email.`
+              : `Enter the verification code sent to ${submittedIdentifier || buildE164Phone(phone, countryCode)}.`}
           </p>
         </div>
 
@@ -170,7 +225,7 @@ export default function AuthPage() {
               }`}
             >
               <Phone className="h-3.5 w-3.5" />
-              Phone OTP
+              <span>{isPhoneUnavailable ? "Phone OTP (Unavailable)" : "Phone OTP"}</span>
             </button>
           </div>
         )}
@@ -208,25 +263,73 @@ export default function AuthPage() {
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
                 />
               </div>
+            ) : isPhoneUnavailable ? (
+              <div className="space-y-3 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+                <p className="font-semibold">Phone SMS OTP is unavailable</p>
+                <p>
+                  No SMS provider is configured for this Supabase project yet. Enable an SMS provider
+                  (Twilio, MessageBird, or Vonage) in Supabase Auth and set{" "}
+                  <code className="font-mono">NEXT_PUBLIC_ENABLE_PHONE_OTP=true</code> to activate phone
+                  login.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChannel("email");
+                    setError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F52BA] px-3 py-1.5 font-medium text-white hover:bg-[#0C449C] transition-colors"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Switch to Email OTP
+                </button>
+              </div>
             ) : (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Phone Number (with country code)
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Mobile Number {countryCode === "+91" ? "(10-digit Indian mobile)" : "(E.164 format)"}
                 </label>
-                <input
-                  type="tel"
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+1 415 555 0199"
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
-                />
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Country dial code"
+                    value={countryCode}
+                    onChange={(e) => setCountryCode(e.target.value)}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
+                  >
+                    <option value="+91">+91 (IN)</option>
+                    <option value="+1">+1 (US/CA)</option>
+                    <option value="+44">+44 (UK)</option>
+                    <option value="+61">+61 (AU)</option>
+                    <option value="+971">+971 (UAE)</option>
+                    <option value="custom">Other (+)</option>
+                  </select>
+                  <input
+                    type="tel"
+                    inputMode={countryCode === "+91" ? "numeric" : "tel"}
+                    required
+                    maxLength={countryCode === "+91" ? 10 : 18}
+                    value={phone}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPhone(
+                        countryCode === "+91" ? val.replace(/\D/g, "").slice(0, 10) : val
+                      );
+                    }}
+                    placeholder={countryCode === "+91" ? "9876543210" : "4155550199"}
+                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {countryCode === "+91"
+                    ? `Defaults to India (+91). Normalized to ${buildE164Phone(phone || "9876543210", "+91")} before verification.`
+                    : "Normalized to international E.164 format before verification."}
+                </p>
               </div>
             )}
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (channel === "phone" && isPhoneUnavailable)}
               className="w-full rounded-xl bg-[#0F52BA] py-2.5 text-sm font-medium text-white hover:bg-[#0C449C] disabled:opacity-50 transition-colors"
             >
               {loading ? "Sending code..." : "Send Verification Code"}
@@ -249,6 +352,19 @@ export default function AuthPage() {
                   placeholder="123456"
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent pl-9 pr-3 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
                 />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                <span className="text-slate-500 dark:text-slate-400">
+                  Sent to {submittedIdentifier || (channel === "email" ? email : buildE164Phone(phone, countryCode))}
+                </span>
+                <button
+                  type="button"
+                  disabled={loading || resendCooldown > 0}
+                  onClick={sendOtpRequest}
+                  className="font-medium text-[#0F52BA] dark:text-[#4D8DFF] hover:underline disabled:text-slate-400 disabled:no-underline"
+                >
+                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend verification code"}
+                </button>
               </div>
             </div>
 

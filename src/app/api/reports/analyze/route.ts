@@ -4,6 +4,7 @@ import { validateUploadedMedia } from "@/lib/security/validation";
 import { stripMediaLocationMetadata } from "@/lib/security/media-sanitizer";
 import { computeImageFingerprints, computeSha256 } from "@/lib/hashing/image-hash";
 import { analyzeCivicImage, computeTextEmbedding } from "@/lib/ai/vision";
+import { buildCivicRoutingSuggestion } from "@/lib/ai/civic-routing";
 import { getRepository } from "@/lib/db";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { CIVIC_CATEGORIES, type CivicCategory } from "@/types/civic";
@@ -77,6 +78,13 @@ export async function POST(req: Request) {
       lng: Number.isFinite(lng) ? lng : null,
     });
 
+    const civicRouting = buildCivicRoutingSuggestion({
+      category: effectiveCategory,
+      approximateArea,
+      severity: aiAnalysis?.severity ?? null,
+      aiConfidence: aiAnalysis?.confidence ?? null,
+    });
+
     return NextResponse.json({
       ok: true,
       media: validation.value,
@@ -85,6 +93,7 @@ export async function POST(req: Request) {
         perceptualHash,
       },
       aiAnalysis,
+      civicRouting,
       duplicateCandidates,
     });
   } catch (error) {

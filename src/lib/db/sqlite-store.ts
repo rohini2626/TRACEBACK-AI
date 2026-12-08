@@ -740,6 +740,10 @@ export class SqliteCivicRepository implements CivicRepository {
         rawLng: typeof r.lng === "number" ? r.lng : null,
       }));
 
+    if (query.authorId) {
+      results = results.filter((item) => item.report.authorId === query.authorId);
+    }
+
     if (query.category && query.category !== "all") {
       results = results.filter((item) => item.report.category === query.category);
     }
@@ -1420,6 +1424,126 @@ export class SqliteCivicRepository implements CivicRepository {
 
     this.recomputeIssueStats(oldIssueId);
     this.recomputeIssueStats(newIssueId);
+  }
+
+  async unlinkReportToNewIssue(
+    reportId: string,
+    actorId: string,
+    isModerator: boolean
+  ): Promise<{ issue: CivicIssue; report: CivicReport } | null> {
+    const reportRow = this.db.prepare("SELECT * FROM reports WHERE id = ?").get(reportId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!reportRow) return null;
+    if (String(reportRow.author_id) !== actorId && !isModerator) {
+      throw new Error("Forbidden");
+    }
+
+    const oldIssueId = String(reportRow.issue_id);
+    const siblingCount = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM reports WHERE issue_id = ?")
+      .get(oldIssueId) as { cnt: number };
+    if (Number(siblingCount.cnt) <= 1) {
+      throw new Error("This report is already in its own standalone civic issue.");
+    }
+
+    const now = new Date().toISOString();
+    const newIssueId = crypto.randomUUID();
+    const category = reportRow.category as CivicCategory;
+    const area = String(reportRow.approximate_area);
+    const caption = String(reportRow.caption);
+    const aiAnalysis = parseJson<AIAnalysisResult | null>(
+      reportRow.ai_analysis as string | null,
+      null
+    );
+    const severity = aiAnalysis?.severity ?? "moderate";
+    const issueTitle =
+      aiAnalysis?.issueLabel || `${category.replace(/_/g, " ")} near ${area}`;
+    const priority = computeIssuePriority({
+      uniqueReporterCount: 1,
+      severity,
+      createdAt: now,
+      recentUpdateCount: 0,
+      status: "reported",
+    });
+    const aiSummary = buildAISystemSummary({
+      category,
+      approximateArea: area,
+      uniqueReporterCount: 1,
+      reportCount: 1,
+      status: "reported",
+      severity,
+    });
+
+    this.db
+      .prepare(
+        `INSERT INTO civic_issues (
+          id, title, summary, ai_summary, category, status, severity, priority_score,
+          priority_factors, approximate_area, city, lat, lng, unique_reporter_count,
+          report_count, follower_count, cover_media_url, created_by, created_at,
+          updated_at, last_activity_at
+        ) VALUES (?, ?, ?, ?, ?, 'reported', ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        newIssueId,
+        issueTitle.slice(0, 160),
+        caption.slice(0, 400),
+        aiSummary,
+        category,
+        severity,
+        priority.score,
+        JSON.stringify(priority.factors),
+        area,
+        String(reportRow.city ?? ""),
+        typeof reportRow.lat === "number" ? reportRow.lat : null,
+        typeof reportRow.lng === "number" ? reportRow.lng : null,
+        String(reportRow.media_url),
+        String(reportRow.author_id),
+        now,
+        now,
+        now
+      );
+
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO issue_followers (issue_id, user_id, created_at) VALUES (?, ?, ?)"
+      )
+      .run(newIssueId, String(reportRow.author_id), now);
+
+    this.db
+      .prepare(
+        `UPDATE reports
+         SET issue_id = ?, match_type = 'original', match_confidence = 1.0,
+             match_signals = '{}', updated_at = ?
+         WHERE id = ?`
+      )
+      .run(newIssueId, now, reportId);
+
+    this.db
+      .prepare(
+        `INSERT INTO issue_updates (id, issue_id, author_id, update_type, content, created_at)
+         VALUES (?, ?, ?, 'community_update', ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        oldIssueId,
+        actorId,
+        `Report ${reportId.slice(0, 8)} was unlinked into its own separate civic issue after duplicate match review.`,
+        now
+      );
+
+    this.recomputeIssueStats(oldIssueId);
+    const createdIssue = this.recomputeIssueStats(newIssueId)!;
+    const updatedReport = (await this.getReportById(reportId, actorId))!;
+
+    publishRealtimeEvent({
+      type: "issue:updated",
+      issueId: oldIssueId,
+      reportId,
+      payload: { unlinkedToIssueId: newIssueId },
+    });
+
+    return { issue: createdIssue, report: updatedReport };
   }
 
   async updateIssueCategoryOrStatus(

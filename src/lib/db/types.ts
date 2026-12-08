@@ -26,6 +26,7 @@ export interface FeedQuery {
   maxDistanceKm?: number | null;
   includeHidden?: boolean;
   viewerId?: string | null;
+  authorId?: string;
   limit?: number;
 }
 
@@ -173,6 +174,11 @@ export interface CivicRepository {
     verifiedAuthorityNote?: string | null;
   }): Promise<IssueUpdateItem>;
   reassignReportIssue(reportId: string, newIssueId: string, moderatorId: string): Promise<void>;
+  unlinkReportToNewIssue(
+    reportId: string,
+    actorId: string,
+    isModerator: boolean
+  ): Promise<{ issue: CivicIssue; report: CivicReport } | null>;
   updateIssueCategoryOrStatus(
     issueId: string,
     moderatorId: string,

@@ -3,6 +3,7 @@ import sharp from "sharp";
 import { validateUploadedMedia, normalizePhoneNumber } from "@/lib/security/validation";
 import { checkRateLimit, resetRateLimitsForTest } from "@/lib/security/rate-limit";
 import { analyzeCivicImage, parseStructuredVisionResponse } from "@/lib/ai/vision";
+import { buildCivicRoutingSuggestion } from "@/lib/ai/civic-routing";
 import { createDevSessionToken, verifyDevSessionToken } from "@/lib/auth/session";
 
 describe("Security, media validation, rate limiting, and AI vision parsing", () => {
@@ -28,10 +29,28 @@ describe("Security, media validation, rate limiting, and AI vision parsing", () 
     expect(empty.ok).toBe(false);
   });
 
-  it("normalizes valid phone numbers and rejects invalid ones", () => {
+  it("normalizes Indian 10-digit and international phone numbers to E.164 and rejects invalid ones", () => {
+    expect(normalizePhoneNumber("9876543210")).toBe("+919876543210");
+    expect(normalizePhoneNumber("09876543210")).toBe("+919876543210");
+    expect(normalizePhoneNumber("+91 98765-43210")).toBe("+919876543210");
     expect(normalizePhoneNumber("+1 (415) 555-0199")).toBe("+14155550199");
     expect(normalizePhoneNumber("14155550199")).toBe("+14155550199");
     expect(normalizePhoneNumber("123")).toBeNull();
+  });
+
+  it("suggests responsible civic department transparently without claiming external municipal delivery", () => {
+    const routing = buildCivicRoutingSuggestion({
+      category: "water_leakage",
+      city: "Bengaluru",
+      approximateArea: "Indiranagar",
+      severity: "high",
+      aiConfidence: 0.91,
+    });
+    expect(routing.suggestedDepartment).toContain("Water Supply");
+    expect(routing.dispatchedToAuthority).toBe(false);
+    expect(routing.deliveryStatusLabel).toContain("Advisory only");
+    expect(routing.routingReason).toContain("Indiranagar");
+    expect(routing.routingReason).toContain("91%");
   });
 
   it("enforces sliding-window rate limits", () => {

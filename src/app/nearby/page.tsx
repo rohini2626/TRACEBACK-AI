@@ -464,7 +464,7 @@ export default function NearbyPage() {
 
         {viewMode !== "map" && (
           <div className={viewMode === "split" ? "lg:col-span-7 space-y-4" : "space-y-4"}>
-            {loadingFeed ? (
+            {loadingFeed && reports.length === 0 ? (
               <div className="civic-card p-6 text-xs text-slate-500">Loading nearby civic reports...</div>
             ) : reports.length === 0 ? (
               <div className="civic-card p-8 text-center space-y-3">

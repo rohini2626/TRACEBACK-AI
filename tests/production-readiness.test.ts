@@ -128,4 +128,81 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     expect(verifyJson.profile?.displayName).toBe(uniquePrefix);
     expect(verifyJson.profile?.email).toBe(testEmail);
   });
+
+  it("supports NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY and disables phone OTP until explicitly enabled", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    delete process.env.NEXT_PUBLIC_ENABLE_PHONE_OTP;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://abcxyz.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY = "sb_publishable_example";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-example";
+
+    const cfg = getRuntimeConfig();
+    expect(cfg.isSupabaseConfigured).toBe(true);
+    expect(cfg.supabaseAnonKey).toBe("sb_publishable_example");
+    expect(cfg.phoneOtpEnabled).toBe(false);
+
+    const phoneRes = await otpRequestPost(
+      new Request("https://traceback.example.com/api/auth/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "phone", phone: "+919876543210" }),
+      })
+    );
+    expect(phoneRes.status).toBe(503);
+    const phoneJson = (await phoneRes.json()) as { error?: string; code?: string };
+    expect(phoneJson.code).toBe("phone_provider_unconfigured");
+    expect(phoneJson.error).toContain("Email OTP");
+
+    process.env.NEXT_PUBLIC_ENABLE_PHONE_OTP = "true";
+    expect(getRuntimeConfig().phoneOtpEnabled).toBe(true);
+  });
+
+  it("assigns separate user IDs and profiles for multiple independent users in dev mode", async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    process.env.ENABLE_DEV_MODE = "true";
+
+    const ts = Date.now();
+    const userAEmail = `citizena${ts}@example.com`;
+    const userBEmail = `citizenb${ts}@example.com`;
+
+    const reqA = await otpRequestPost(
+      new Request("http://localhost:3106/api/auth/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "email", email: userAEmail }),
+      })
+    );
+    const codeA = ((await reqA.json()) as { devOtpPreview: string }).devOtpPreview;
+    const verifyA = await otpVerifyPost(
+      new Request("http://localhost:3106/api/auth/otp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "email", email: userAEmail, code: codeA }),
+      })
+    );
+    const profileA = ((await verifyA.json()) as { profile: { id: string; email: string } }).profile;
+
+    const reqB = await otpRequestPost(
+      new Request("http://localhost:3106/api/auth/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "email", email: userBEmail }),
+      })
+    );
+    const codeB = ((await reqB.json()) as { devOtpPreview: string }).devOtpPreview;
+    const verifyB = await otpVerifyPost(
+      new Request("http://localhost:3106/api/auth/otp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "email", email: userBEmail, code: codeB }),
+      })
+    );
+    const profileB = ((await verifyB.json()) as { profile: { id: string; email: string } }).profile;
+
+    expect(profileA.id).not.toBe(profileB.id);
+    expect(profileA.email).toBe(userAEmail);
+    expect(profileB.email).toBe(userBEmail);
+  });
 });

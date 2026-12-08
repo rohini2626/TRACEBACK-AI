@@ -12,9 +12,21 @@ import {
 import { normalizePhoneNumber } from "@/lib/security/validation";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
+function formatVerifyOtpError(rawMessage: string): string {
+  const lower = rawMessage.toLowerCase();
+  if (lower.includes("expired")) {
+    return `This verification code has expired (${rawMessage}). Request a fresh code and try again.`;
+  }
+  if (lower.includes("invalid") || lower.includes("token")) {
+    return `Invalid verification code (${rawMessage}). Double-check the 6-digit code and try again.`;
+  }
+  return rawMessage;
+}
+
 const VerifyOtpSchema = z.object({
   channel: z.enum(["phone", "email"]).default("phone"),
   phone: z.string().optional(),
+  countryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
   email: z.string().email().optional(),
   code: z.string().trim().min(4).max(12),
   displayName: z.string().trim().min(2).max(80).optional(),
@@ -52,7 +64,10 @@ export async function POST(req: Request) {
       if (!parsed.data.phone) {
         return NextResponse.json({ error: "Phone number required." }, { status: 400 });
       }
-      identifier = normalizePhoneNumber(parsed.data.phone);
+      identifier = normalizePhoneNumber(
+        parsed.data.phone,
+        parsed.data.countryCode ?? "+91"
+      );
       if (!identifier) {
         return NextResponse.json({ error: "Invalid phone number." }, { status: 400 });
       }
@@ -63,16 +78,14 @@ export async function POST(req: Request) {
 
     if (cfg.isSupabaseConfigured && cfg.supabaseUrl && cfg.supabaseAnonKey) {
       const cookieStore = await cookies();
-      const response = NextResponse.json({ ok: true });
+      const pendingCookies: Array<{ name: string; value: string; options: CookieOptions }> = [];
       const supabase = createServerClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
         cookies: {
           getAll() {
             return cookieStore.getAll();
           },
           setAll(cookiesToSet: Array<{ name: string; value: string; options: CookieOptions }>) {
-            for (const { name, value, options } of cookiesToSet) {
-              response.cookies.set(name, value, options);
-            }
+            pendingCookies.push(...cookiesToSet);
           },
         },
       });
@@ -91,8 +104,11 @@ export async function POST(req: Request) {
             });
 
       if (verifyRes.error || !verifyRes.data.user) {
+        const msg = verifyRes.error?.message
+          ? formatVerifyOtpError(verifyRes.error.message)
+          : "Invalid or expired verification code.";
         return NextResponse.json(
-          { error: verifyRes.error?.message ?? "Invalid or expired verification code." },
+          { error: msg },
           { status: 401 }
         );
       }
@@ -119,14 +135,15 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "This account has been suspended." }, { status: 403 });
       }
 
-      return NextResponse.json(
-        {
-          ok: true,
-          profile,
-          needsProfileCompletion: !existing && !parsed.data.displayName,
-        },
-        { headers: response.headers }
-      );
+      const finalResponse = NextResponse.json({
+        ok: true,
+        profile,
+        needsProfileCompletion: !existing && !parsed.data.displayName,
+      });
+      for (const { name, value, options } of pendingCookies) {
+        finalResponse.cookies.set(name, value, options);
+      }
+      return finalResponse;
     }
 
     if (!cfg.isDevModeEnabled || cfg.isDeployedProduction) {

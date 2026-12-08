@@ -26,6 +26,7 @@ export async function GET(req: Request) {
     const search = url.searchParams.get("search") ?? "";
     const area = url.searchParams.get("area") ?? "";
     const dateFrom = url.searchParams.get("dateFrom") ?? "";
+    const mine = url.searchParams.get("mine") === "1";
     const latParam = url.searchParams.get("lat");
     const lngParam = url.searchParams.get("lng");
     const maxDistParam = url.searchParams.get("maxDistanceKm");
@@ -39,6 +40,13 @@ export async function GET(req: Request) {
         ? (statusParam as IssueStatus)
         : "all";
 
+    if (mine && !viewer) {
+      return NextResponse.json(
+        { error: "Sign in to view your submitted reports." },
+        { status: 401 }
+      );
+    }
+
     const repo = getRepository();
     const reports = await repo.listReports({
       tab,
@@ -51,6 +59,7 @@ export async function GET(req: Request) {
       lng: lngParam ? Number(lngParam) : viewer?.preferredLng ?? null,
       maxDistanceKm: maxDistParam && Number(maxDistParam) > 0 ? Number(maxDistParam) : null,
       viewerId: viewer?.id ?? null,
+      ...(mine && viewer ? { authorId: viewer.id, includeHidden: true } : {}),
     });
 
     return NextResponse.json({ reports });

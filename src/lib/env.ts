@@ -5,6 +5,7 @@ export interface RuntimeConfig {
   supabaseServiceRoleKey: string | null;
   supabaseBucket: string;
   isSupabaseConfigured: boolean;
+  phoneOtpEnabled: boolean;
   geminiApiKey: string | null;
   geminiVisionModel: string;
   openaiApiKey: string | null;
@@ -48,7 +49,8 @@ export function getRuntimeConfig(): RuntimeConfig {
   const supabaseUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const supabaseAnonKey =
     cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ??
-    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ??
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY);
   const supabaseServiceRoleKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
   const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey);
 
@@ -64,6 +66,8 @@ export function getRuntimeConfig(): RuntimeConfig {
   // when ENABLE_DEV_MODE is not enabled in production, or on Vercel Production deployments.
   const isDevModeEnabled =
     !isSupabaseConfigured && !isDeployedProduction && (explicitDevFlag || !isProduction);
+  const phoneOtpEnabled =
+    process.env.NEXT_PUBLIC_ENABLE_PHONE_OTP === "true" || isDevModeEnabled;
 
   const rawSecret = cleanEnv(process.env.APP_SESSION_SECRET);
   const hasStrongSessionSecret = Boolean(rawSecret && rawSecret.length >= 32);
@@ -77,6 +81,7 @@ export function getRuntimeConfig(): RuntimeConfig {
     supabaseServiceRoleKey,
     supabaseBucket: cleanEnv(process.env.SUPABASE_STORAGE_BUCKET) ?? "civic-media",
     isSupabaseConfigured,
+    phoneOtpEnabled,
     geminiApiKey,
     geminiVisionModel: cleanEnv(process.env.GEMINI_VISION_MODEL) ?? "gemini-2.5-flash",
     openaiApiKey,

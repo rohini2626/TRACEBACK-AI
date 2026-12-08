@@ -21,6 +21,7 @@ export async function GET() {
         : cfg.isDevModeEnabled
         ? "development"
         : "unconfigured",
+      phoneOtpEnabled: cfg.phoneOtpEnabled,
       storageMode: cfg.isSupabaseConfigured
         ? "supabase"
         : cfg.isDevModeEnabled

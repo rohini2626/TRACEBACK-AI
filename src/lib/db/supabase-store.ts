@@ -223,23 +223,49 @@ export class SupabaseCivicRepository implements CivicRepository {
     if (!input.id) {
       throw new Error("Supabase user ID is required to create or update a profile.");
     }
+    const existing = await this.getProfileById(input.id);
+    if (existing) {
+      const updatePayload: Record<string, unknown> = {
+        display_name: input.displayName || existing.displayName,
+        updated_at: new Date().toISOString(),
+      };
+      if (input.phone !== undefined) updatePayload.phone = input.phone ?? existing.phone;
+      if (input.email !== undefined) updatePayload.email = input.email ?? existing.email;
+      if (input.homeCity !== undefined && input.homeCity !== "") {
+        updatePayload.home_city = input.homeCity;
+      }
+      if (input.preferredArea !== undefined && input.preferredArea !== "") {
+        updatePayload.preferred_area = input.preferredArea;
+      }
+      if (input.preferredLat !== undefined) updatePayload.preferred_lat = input.preferredLat;
+      if (input.preferredLng !== undefined) updatePayload.preferred_lng = input.preferredLng;
+      // Only overwrite role if caller explicitly passed one (preserve moderator/admin roles across logins)
+      if (input.role !== undefined) updatePayload.role = input.role;
+
+      const { data, error } = await this.admin
+        .from("profiles")
+        .update(updatePayload)
+        .eq("id", input.id)
+        .select()
+        .single();
+      if (error || !data) throw new Error(error?.message ?? "Failed to update profile");
+      return this.mapProfile(data);
+    }
+
     const { data, error } = await this.admin
       .from("profiles")
-      .upsert(
-        {
-          id: input.id,
-          ...(input.phone !== undefined ? { phone: input.phone } : {}),
-          ...(input.email !== undefined ? { email: input.email } : {}),
-          display_name: input.displayName,
-          home_city: input.homeCity ?? "",
-          preferred_area: input.preferredArea ?? "",
-          ...(input.preferredLat !== undefined ? { preferred_lat: input.preferredLat } : {}),
-          ...(input.preferredLng !== undefined ? { preferred_lng: input.preferredLng } : {}),
-          role: input.role ?? "citizen",
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "id" }
-      )
+      .insert({
+        id: input.id,
+        phone: input.phone ?? null,
+        email: input.email ?? null,
+        display_name: input.displayName,
+        home_city: input.homeCity ?? "",
+        preferred_area: input.preferredArea ?? "",
+        preferred_lat: input.preferredLat ?? null,
+        preferred_lng: input.preferredLng ?? null,
+        role: input.role ?? "citizen",
+        updated_at: new Date().toISOString(),
+      })
       .select()
       .single();
 
@@ -329,6 +355,9 @@ export class SupabaseCivicRepository implements CivicRepository {
       .limit(200);
     if (!query.includeHidden) {
       reportQuery = reportQuery.eq("is_hidden", false);
+    }
+    if (query.authorId) {
+      reportQuery = reportQuery.eq("author_id", query.authorId);
     }
     const { data } = await reportQuery;
 
@@ -935,6 +964,102 @@ export class SupabaseCivicRepository implements CivicRepository {
 
     await this.recomputeIssueStats(String(rep.issue_id));
     await this.recomputeIssueStats(newIssueId);
+  }
+
+  async unlinkReportToNewIssue(
+    reportId: string,
+    actorId: string,
+    isModerator: boolean
+  ): Promise<{ issue: CivicIssue; report: CivicReport } | null> {
+    const { data: rep } = await this.admin
+      .from("reports")
+      .select("*")
+      .eq("id", reportId)
+      .maybeSingle();
+    if (!rep) return null;
+    if (String(rep.author_id) !== actorId && !isModerator) {
+      throw new Error("Forbidden");
+    }
+
+    const oldIssueId = String(rep.issue_id);
+    const { count } = await this.admin
+      .from("reports")
+      .select("id", { count: "exact", head: true })
+      .eq("issue_id", oldIssueId);
+    if ((count ?? 0) <= 1) {
+      throw new Error("This report is already in its own standalone civic issue.");
+    }
+
+    const now = new Date().toISOString();
+    const aiAnalysis = (rep.ai_analysis as AIAnalysisResult | null) ?? null;
+    const category = rep.category as CivicCategory;
+    const area = String(rep.approximate_area);
+    const issueTitle =
+      aiAnalysis?.issueLabel || `${category.replace(/_/g, " ")} near ${area}`;
+
+    const { data: newIssue, error: issueErr } = await this.admin
+      .from("civic_issues")
+      .insert({
+        title: issueTitle.slice(0, 160),
+        summary: String(rep.caption).slice(0, 400),
+        category,
+        status: "reported",
+        severity: aiAnalysis?.severity ?? "moderate",
+        approximate_area: area,
+        city: String(rep.city ?? ""),
+        lat: typeof rep.lat === "number" ? rep.lat : null,
+        lng: typeof rep.lng === "number" ? rep.lng : null,
+        cover_media_url: String(rep.media_url),
+        created_by: String(rep.author_id),
+        created_at: now,
+        updated_at: now,
+        last_activity_at: now,
+      })
+      .select()
+      .single();
+
+    if (issueErr || !newIssue) {
+      throw new Error(issueErr?.message ?? "Failed to split into separate issue");
+    }
+
+    const newIssueId = String(newIssue.id);
+    await this.admin
+      .from("issue_followers")
+      .upsert(
+        { issue_id: newIssueId, user_id: String(rep.author_id) },
+        { onConflict: "issue_id,user_id" }
+      );
+
+    await this.admin
+      .from("reports")
+      .update({
+        issue_id: newIssueId,
+        match_type: "original",
+        match_confidence: 1.0,
+        match_signals: {},
+        updated_at: now,
+      })
+      .eq("id", reportId);
+
+    await this.admin.from("issue_updates").insert({
+      issue_id: oldIssueId,
+      author_id: actorId,
+      update_type: "community_update",
+      content: `Report ${reportId.slice(0, 8)} was unlinked into its own separate civic issue after duplicate match review.`,
+    });
+
+    await this.recomputeIssueStats(oldIssueId);
+    const createdIssue = (await this.recomputeIssueStats(newIssueId))!;
+    const updatedReport = (await this.getReportById(reportId, actorId))!;
+
+    publishRealtimeEvent({
+      type: "issue:updated",
+      issueId: oldIssueId,
+      reportId,
+      payload: { unlinkedToIssueId: newIssueId },
+    });
+
+    return { issue: createdIssue, report: updatedReport };
   }
 
   async updateIssueCategoryOrStatus(

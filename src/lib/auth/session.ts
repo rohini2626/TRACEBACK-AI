@@ -81,8 +81,19 @@ export async function getAuthenticatedUser(): Promise<UserProfile | null> {
     } = await supabase.auth.getUser();
     if (!user) return null;
     const repo = getRepository();
-    const profile = await repo.getProfileById(user.id);
-    if (!profile || profile.isSuspended) return null;
+    let profile = await repo.getProfileById(user.id);
+    if (!profile) {
+      profile = await repo.upsertProfile({
+        id: user.id,
+        email: user.email ?? null,
+        phone: user.phone ?? null,
+        displayName:
+          (user.user_metadata?.display_name as string | undefined) ||
+          user.email?.split("@")[0] ||
+          "Citizen",
+      });
+    }
+    if (profile.isSuspended) return null;
     return profile;
   }
 

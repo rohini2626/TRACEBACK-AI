@@ -82,7 +82,7 @@ export const STATUS_META: Record<
   { label: string; dotClass: string; badgeClass: string }
 > = {
   reported: {
-    label: "Reported",
+    label: "Submitted",
     dotClass: "bg-slate-500",
     badgeClass: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
   },

@@ -9,6 +9,7 @@ interface AppContextValue {
   user: UserProfile | null;
   loading: boolean;
   authMode: "supabase" | "development" | "unconfigured";
+  phoneOtpEnabled: boolean;
   aiConfigured: boolean;
   unreadNotifications: number;
   theme: "light" | "dark";
@@ -25,6 +26,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [authMode, setAuthMode] = useState<"supabase" | "development" | "unconfigured">("development");
+  const [phoneOtpEnabled, setPhoneOtpEnabled] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -39,11 +41,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user: UserProfile | null;
         unreadNotifications: number;
         authMode: "supabase" | "development" | "unconfigured";
+        phoneOtpEnabled?: boolean;
         aiConfigured: boolean;
       };
       setUser(data.user);
       setUnreadNotifications(data.unreadNotifications ?? 0);
       setAuthMode(data.authMode);
+      setPhoneOtpEnabled(Boolean(data.phoneOtpEnabled));
       setAiConfigured(Boolean(data.aiConfigured));
     } catch {
       // ignore
@@ -81,9 +85,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    if (process.env.NODE_ENV !== "production" || window.location.hostname === "localhost") {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+      if ("caches" in window) {
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          .catch(() => {});
+      }
+      return;
     }
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -209,6 +225,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user,
         loading,
         authMode,
+        phoneOtpEnabled,
         aiConfigured,
         unreadNotifications,
         theme,

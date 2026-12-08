@@ -9,7 +9,8 @@ export async function GET(req: Request) {
   const code = url.searchParams.get("code");
   const tokenHash = url.searchParams.get("token_hash");
   const type = url.searchParams.get("type") ?? "email";
-  const next = url.searchParams.get("next") ?? "/";
+  const rawNext = url.searchParams.get("next") ?? "/";
+  const next = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/";
 
   const cfg = getRuntimeConfig();
   if (!cfg.isSupabaseConfigured || !cfg.supabaseUrl || !cfg.supabaseAnonKey) {
@@ -51,9 +52,17 @@ export async function GET(req: Request) {
       return redirectRes;
     }
   } else if (tokenHash) {
+    const otpType =
+      type === "recovery"
+        ? "recovery"
+        : type === "signup"
+        ? "signup"
+        : type === "magiclink"
+        ? "magiclink"
+        : "email";
     const { data, error } = await supabase.auth.verifyOtp({
       token_hash: tokenHash,
-      type: type === "recovery" ? "recovery" : "email",
+      type: otpType,
     });
     if (!error && data.user) {
       const repo = getRepository();

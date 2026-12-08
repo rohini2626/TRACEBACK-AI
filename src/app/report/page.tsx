@@ -28,6 +28,7 @@ import { useApp } from "@/components/AppProvider";
 import { LocationPermissionDialog } from "@/components/LocationPermissionDialog";
 import { AddressAutocomplete } from "@/components/AddressAutocomplete";
 import { InteractiveCivicMap } from "@/components/InteractiveCivicMap";
+import { buildCivicRoutingSuggestion } from "@/lib/ai/civic-routing";
 import type { LocationSuggestion } from "@/lib/location/geocoding";
 import {
   loadSavedLocationState,
@@ -630,6 +631,32 @@ export default function CreateReportPage() {
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2 text-sm"
             />
           </div>
+
+          {(() => {
+            const routing = buildCivicRoutingSuggestion({
+              category,
+              city,
+              approximateArea,
+              severity,
+              aiConfidence: aiResult?.confidence ?? null,
+            });
+            return (
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Suggested Responsible Authority: {routing.suggestedDepartment}
+                  </span>
+                  <span className="rounded-full border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                    {routing.deliveryStatusLabel}
+                  </span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300">{routing.routingReason}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {routing.deliveryDisclaimer}
+                </p>
+              </div>
+            );
+          })()}
         </section>
 
         {/* Interactive Location & Map Pin */}

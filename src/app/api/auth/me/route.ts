@@ -12,6 +12,7 @@ export async function GET() {
       user: null,
       unreadNotifications: 0,
       authMode: cfg.isSupabaseConfigured ? "supabase" : cfg.isDevModeEnabled ? "development" : "unconfigured",
+      phoneOtpEnabled: cfg.phoneOtpEnabled,
       aiConfigured: cfg.isAIConfigured,
     });
   }
@@ -24,6 +25,7 @@ export async function GET() {
     user,
     unreadNotifications,
     authMode: cfg.isSupabaseConfigured ? "supabase" : "development",
+    phoneOtpEnabled: cfg.phoneOtpEnabled,
     aiConfigured: cfg.isAIConfigured,
   });
 }

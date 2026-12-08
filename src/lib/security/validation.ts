@@ -136,13 +136,26 @@ export function validateUploadedMedia(
   };
 }
 
-export function normalizePhoneNumber(raw: string): string | null {
-  const cleaned = raw.trim().replace(/[\s\-()]/g, "");
-  // Accept E.164 like +14155551234 or 10-15 digits
+export function normalizePhoneNumber(
+  raw: string,
+  defaultCountryCode = "+91"
+): string | null {
+  const cleaned = raw.trim().replace(/[\s\-().]/g, "");
+  // Already full E.164 like +919876543210 or +14155550199
   if (/^\+[1-9]\d{7,14}$/.test(cleaned)) {
     return cleaned;
   }
-  if (/^\d{10,14}$/.test(cleaned)) {
+  // Indian/local 0-prefixed 10-digit number -> prepend default country code (+91)
+  if (/^0[6-9]\d{9}$/.test(cleaned) && defaultCountryCode === "+91") {
+    return `+91${cleaned.slice(1)}`;
+  }
+  // Bare 10-digit local number -> prepend default country code (+91 by default)
+  if (/^[1-9]\d{9}$/.test(cleaned)) {
+    const dialPrefix = /^\+\d{1,4}$/.test(defaultCountryCode) ? defaultCountryCode : "+91";
+    return `${dialPrefix}${cleaned}`;
+  }
+  // 11-15 digits already containing country code (e.g. 919876543210 or 14155550199)
+  if (/^[1-9]\d{10,14}$/.test(cleaned)) {
     return `+${cleaned}`;
   }
   return null;

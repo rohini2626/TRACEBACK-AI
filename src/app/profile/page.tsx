@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Bell, Bookmark, Check, MapPin, Navigation, Save, User as UserIcon } from "lucide-react";
+import { Bell, Bookmark, Check, FileText, MapPin, Navigation, Save, User as UserIcon } from "lucide-react";
 import type { AppNotification, CivicReport } from "@/types/civic";
 import { useApp } from "@/components/AppProvider";
 import { ReportCard } from "@/components/ReportCard";
@@ -16,7 +16,7 @@ import {
 
 export default function ProfilePage() {
   const { user, loading, refreshSession } = useApp();
-  const [tab, setTab] = useState<"settings" | "bookmarks" | "notifications">("settings");
+  const [tab, setTab] = useState<"settings" | "my_reports" | "bookmarks" | "notifications">("my_reports");
 
   const [displayName, setDisplayName] = useState("");
   const [homeCity, setHomeCity] = useState("");
@@ -28,13 +28,16 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
+  const [myReports, setMyReports] = useState<CivicReport[]>([]);
   const [bookmarks, setBookmarks] = useState<CivicReport[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       const q = new URLSearchParams(window.location.search).get("tab");
-      if (q === "notifications" || q === "bookmarks") setTab(q);
+      if (q === "notifications" || q === "bookmarks" || q === "settings" || q === "my_reports") {
+        setTab(q);
+      }
     }
   }, []);
 
@@ -51,10 +54,15 @@ export default function ProfilePage() {
 
   const loadExtras = useCallback(async () => {
     if (!user) return;
-    const [bRes, nRes] = await Promise.all([
+    const [rRes, bRes, nRes] = await Promise.all([
+      fetch("/api/reports?mine=1", { cache: "no-store" }),
       fetch("/api/bookmarks", { cache: "no-store" }),
       fetch("/api/notifications", { cache: "no-store" }),
     ]);
+    if (rRes.ok) {
+      const rd = (await rRes.json()) as { reports: CivicReport[] };
+      setMyReports(rd.reports);
+    }
     if (bRes.ok) {
       const bd = (await bRes.json()) as { reports: CivicReport[] };
       setBookmarks(bd.reports);
@@ -129,12 +137,25 @@ export default function ProfilePage() {
           <div>
             <h1 className="text-lg font-semibold">{user?.displayName}</h1>
             <p className="text-xs text-slate-500">
-              {user?.phone ?? "Verified citizen"} • Role: <span className="capitalize">{user?.role}</span>
+              {user?.email ?? user?.phone ?? "Verified citizen"} • Role:{" "}
+              <span className="capitalize">{user?.role}</span>
             </p>
           </div>
         </div>
 
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTab("my_reports")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+              tab === "my_reports"
+                ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+                : "bg-[var(--bg-subtle)]"
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            My Reports ({myReports.length})
+          </button>
           <button
             type="button"
             onClick={() => setTab("settings")}
@@ -173,6 +194,29 @@ export default function ProfilePage() {
           </button>
         </div>
       </div>
+
+      {tab === "my_reports" && (
+        <div className="space-y-4">
+          {myReports.length === 0 ? (
+            <div className="civic-card p-6 text-center space-y-3">
+              <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                You have not submitted any civic reports yet
+              </p>
+              <p className="text-xs text-slate-500">
+                Report a local civic issue to help neighbors track shared infrastructure problems.
+              </p>
+              <Link
+                href="/report"
+                className="inline-flex items-center justify-center rounded-xl bg-[#0F52BA] px-4 py-2 text-xs font-medium text-white hover:bg-[#0C449C]"
+              >
+                Create First Report
+              </Link>
+            </div>
+          ) : (
+            myReports.map((r) => <ReportCard key={r.id} report={r} onMutated={loadExtras} />)
+          )}
+        </div>
+      )}
 
       {tab === "settings" && (
         <form onSubmit={handleSaveProfile} className="civic-card p-5 sm:p-6 space-y-4">
