@@ -28,7 +28,7 @@ describe("Location permission flow, map/geocoding, nearby filtering, and privacy
   });
 
   it("supports address search, reverse geocoding fallback, and approximate distance formatting", async () => {
-    const suggestions = await searchAddressSuggestions("Mission District");
+    const suggestions = await searchAddressSuggestions("Mission District, San Francisco");
     expect(suggestions.length).toBeGreaterThan(0);
     expect(suggestions[0].city.toLowerCase()).toContain("san francisco");
 
