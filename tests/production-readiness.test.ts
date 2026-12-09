@@ -129,7 +129,7 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     expect(verifyJson.profile?.email).toBe(testEmail);
   });
 
-  it("supports NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY and disables phone OTP until explicitly enabled", async () => {
+  it("supports NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY and rejects disabled phone OTP requests", async () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
     delete process.env.NEXT_PUBLIC_ENABLE_PHONE_OTP;
@@ -140,7 +140,6 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     const cfg = getRuntimeConfig();
     expect(cfg.isSupabaseConfigured).toBe(true);
     expect(cfg.supabaseAnonKey).toBe("sb_publishable_example");
-    expect(cfg.phoneOtpEnabled).toBe(false);
 
     const phoneRes = await otpRequestPost(
       new Request("https://traceback.example.com/api/auth/otp/request", {
@@ -149,13 +148,9 @@ describe("Production readiness & dev-bypass lockout checks", () => {
         body: JSON.stringify({ channel: "phone", phone: "+919876543210" }),
       })
     );
-    expect(phoneRes.status).toBe(503);
-    const phoneJson = (await phoneRes.json()) as { error?: string; code?: string };
-    expect(phoneJson.code).toBe("phone_provider_unconfigured");
+    expect(phoneRes.status).toBe(403);
+    const phoneJson = (await phoneRes.json()) as { error?: string };
     expect(phoneJson.error).toContain("Email OTP");
-
-    process.env.NEXT_PUBLIC_ENABLE_PHONE_OTP = "true";
-    expect(getRuntimeConfig().phoneOtpEnabled).toBe(true);
   });
 
   it("assigns separate user IDs and profiles for multiple independent users in dev mode", async () => {
@@ -204,5 +199,33 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     expect(profileA.id).not.toBe(profileB.id);
     expect(profileA.email).toBe(userAEmail);
     expect(profileB.email).toBe(userBEmail);
+  });
+
+  it("enforces per-email resend cooldown and returns retryAfterSeconds", async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    process.env.ENABLE_DEV_MODE = "true";
+
+    const testEmail = `cooldown${Date.now()}@example.com`;
+    const first = await otpRequestPost(
+      new Request("http://localhost:3106/api/auth/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "email", email: testEmail }),
+      })
+    );
+    expect(first.status).toBe(200);
+
+    const second = await otpRequestPost(
+      new Request("http://localhost:3106/api/auth/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "email", email: testEmail }),
+      })
+    );
+    expect(second.status).toBe(429);
+    const secondJson = (await second.json()) as { error?: string; retryAfterSeconds?: number };
+    expect(secondJson.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    expect(secondJson.error).toContain("wait");
   });
 });

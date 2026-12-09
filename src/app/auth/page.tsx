@@ -2,19 +2,15 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { KeyRound, Mail, Phone, ShieldCheck } from "lucide-react";
+import { KeyRound, Mail, ShieldCheck } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { AddressAutocomplete } from "@/components/AddressAutocomplete";
 
 export default function AuthPage() {
   const router = useRouter();
-  const { authMode, phoneOtpEnabled, refreshSession } = useApp();
-  const isPhoneUnavailable = authMode === "supabase" && !phoneOtpEnabled;
-  const [channel, setChannel] = useState<"email" | "phone">("email");
+  const { authMode, refreshSession } = useApp();
   const [step, setStep] = useState<"identifier" | "verify">("identifier");
-  const [countryCode, setCountryCode] = useState("+91");
-  const [phone, setPhone] = useState("");
-  const [submittedIdentifier, setSubmittedIdentifier] = useState("");
+  const [submittedEmail, setSubmittedEmail] = useState("");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -47,51 +43,36 @@ export default function AuthPage() {
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
 
-  const buildE164Phone = (rawInput: string, dialPrefix: string) => {
-    const digits = rawInput.trim().replace(/[\s\-().]/g, "");
-    if (!digits) return "";
-    if (digits.startsWith("+")) return digits;
-    if (dialPrefix === "custom") return `+${digits}`;
-    if (dialPrefix === "+91" && /^0\d{10}$/.test(digits)) {
-      return `+91${digits.slice(1)}`;
-    }
-    return `${dialPrefix}${digits}`;
-  };
-
   const sendOtpRequest = async () => {
     setError(null);
     setInfo(null);
     setLoading(true);
     try {
-      const normalizedPhone = buildE164Phone(phone, countryCode);
-      const effectivePrefix = countryCode === "custom" ? "+91" : countryCode;
       const res = await fetch("/api/auth/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          channel === "email"
-            ? { channel, email }
-            : { channel, phone: normalizedPhone, countryCode: effectivePrefix }
-        ),
+        body: JSON.stringify({ channel: "email", email }),
       });
       const data = (await res.json()) as {
         error?: string;
-        phone?: string;
         email?: string;
         devOtpPreview?: string;
         message?: string;
+        retryAfterSeconds?: number;
       };
       if (!res.ok) {
-        setError(data.error ?? "Could not send verification code.");
+        if (typeof data.retryAfterSeconds === "number" && data.retryAfterSeconds > 0) {
+          setResendCooldown(data.retryAfterSeconds);
+        }
+        setError(data.error ?? "Could not send verification email.");
         return;
       }
-      if (data.phone) setSubmittedIdentifier(data.phone);
       if (data.email) {
         setEmail(data.email);
-        setSubmittedIdentifier(data.email);
+        setSubmittedEmail(data.email);
       }
       setDevPreviewCode(data.devOtpPreview ?? null);
-      setInfo(data.message ?? "Verification code sent.");
+      setInfo(data.message ?? "Verification email sent.");
       setResendCooldown(60);
       setStep("verify");
     } catch {
@@ -111,16 +92,12 @@ export default function AuthPage() {
     setError(null);
     setLoading(true);
     try {
-      const verifyPhone = submittedIdentifier || buildE164Phone(phone, countryCode);
-      const effectivePrefix = countryCode === "custom" ? "+91" : countryCode;
       const res = await fetch("/api/auth/otp/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          channel,
-          ...(channel === "email"
-            ? { email: submittedIdentifier || email }
-            : { phone: verifyPhone, countryCode: effectivePrefix }),
+          channel: "email",
+          email: submittedEmail || email,
           code,
           displayName: displayName.trim() || undefined,
           homeCity: homeCity.trim() || undefined,
@@ -170,65 +147,20 @@ export default function AuthPage() {
       <div className="civic-card p-6 sm:p-8 space-y-6">
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-            {channel === "email" ? (
-              <Mail className="h-3.5 w-3.5 text-[#0F52BA] dark:text-[#4D8DFF]" />
-            ) : (
-              <Phone className="h-3.5 w-3.5 text-[#0F52BA] dark:text-[#4D8DFF]" />
-            )}
-            OTP Onboarding &amp; Account Recovery
+            <Mail className="h-3.5 w-3.5 text-[#0F52BA] dark:text-[#4D8DFF]" />
+            Email OTP Onboarding &amp; Sign In
           </div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
             {step === "identifier"
               ? "Sign in or join Traceback AI"
-              : channel === "email"
-              ? "Verify your email address"
-              : "Verify your phone number"}
+              : "Verify your email address"}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {step === "identifier"
-              ? isPhoneUnavailable
-                ? "Sign in or create an account with Email OTP. Phone SMS login is currently unavailable."
-                : "Verify via Email OTP (works immediately without SMS setup) or Phone OTP."
-              : channel === "email"
-              ? `Enter the 6-digit verification code sent to ${submittedIdentifier || email}, or click the verification link inside the email.`
-              : `Enter the verification code sent to ${submittedIdentifier || buildE164Phone(phone, countryCode)}.`}
+              ? "Enter your email address to receive a verification code and sign-in link."
+              : `Enter the verification code sent to ${submittedEmail || email}, or click the verification link inside the email.`}
           </p>
         </div>
-
-        {step === "identifier" && (
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--bg-subtle)] p-1 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => {
-                setChannel("email");
-                setError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 transition-colors ${
-                channel === "email"
-                  ? "bg-[var(--bg-card)] text-slate-900 dark:text-slate-100 shadow-xs"
-                  : "text-slate-600 dark:text-slate-400"
-              }`}
-            >
-              <Mail className="h-3.5 w-3.5" />
-              Email OTP
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setChannel("phone");
-                setError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 transition-colors ${
-                channel === "phone"
-                  ? "bg-[var(--bg-card)] text-slate-900 dark:text-slate-100 shadow-xs"
-                  : "text-slate-600 dark:text-slate-400"
-              }`}
-            >
-              <Phone className="h-3.5 w-3.5" />
-              <span>{isPhoneUnavailable ? "Phone OTP (Unavailable)" : "Phone OTP"}</span>
-            </button>
-          </div>
-        )}
 
         {error && (
           <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-300">
@@ -249,87 +181,23 @@ export default function AuthPage() {
 
         {step === "identifier" ? (
           <form onSubmit={handleRequestOtp} className="space-y-4">
-            {channel === "email" ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="maya@example.com"
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
-                />
-              </div>
-            ) : isPhoneUnavailable ? (
-              <div className="space-y-3 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200">
-                <p className="font-semibold">Phone SMS OTP is unavailable</p>
-                <p>
-                  No SMS provider is configured for this Supabase project yet. Enable an SMS provider
-                  (Twilio, MessageBird, or Vonage) in Supabase Auth and set{" "}
-                  <code className="font-mono">NEXT_PUBLIC_ENABLE_PHONE_OTP=true</code> to activate phone
-                  login.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setChannel("email");
-                    setError(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F52BA] px-3 py-1.5 font-medium text-white hover:bg-[#0C449C] transition-colors"
-                >
-                  <Mail className="h-3.5 w-3.5" />
-                  Switch to Email OTP
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Mobile Number {countryCode === "+91" ? "(10-digit Indian mobile)" : "(E.164 format)"}
-                </label>
-                <div className="flex gap-2">
-                  <select
-                    aria-label="Country dial code"
-                    value={countryCode}
-                    onChange={(e) => setCountryCode(e.target.value)}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
-                  >
-                    <option value="+91">+91 (IN)</option>
-                    <option value="+1">+1 (US/CA)</option>
-                    <option value="+44">+44 (UK)</option>
-                    <option value="+61">+61 (AU)</option>
-                    <option value="+971">+971 (UAE)</option>
-                    <option value="custom">Other (+)</option>
-                  </select>
-                  <input
-                    type="tel"
-                    inputMode={countryCode === "+91" ? "numeric" : "tel"}
-                    required
-                    maxLength={countryCode === "+91" ? 10 : 18}
-                    value={phone}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPhone(
-                        countryCode === "+91" ? val.replace(/\D/g, "").slice(0, 10) : val
-                      );
-                    }}
-                    placeholder={countryCode === "+91" ? "9876543210" : "4155550199"}
-                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
-                  />
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {countryCode === "+91"
-                    ? `Defaults to India (+91). Normalized to ${buildE164Phone(phone || "9876543210", "+91")} before verification.`
-                    : "Normalized to international E.164 format before verification."}
-                </p>
-              </div>
-            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="maya@example.com"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
+              />
+            </div>
 
             <button
               type="submit"
-              disabled={loading || (channel === "phone" && isPhoneUnavailable)}
+              disabled={loading}
               className="w-full rounded-xl bg-[#0F52BA] py-2.5 text-sm font-medium text-white hover:bg-[#0C449C] disabled:opacity-50 transition-colors"
             >
               {loading ? "Sending code..." : "Send Verification Code"}
@@ -339,23 +207,24 @@ export default function AuthPage() {
           <form onSubmit={handleVerifyOtp} className="space-y-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                6-Digit Verification Code
+                Verification Code (6 or 8 digits)
               </label>
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   inputMode="numeric"
+                  maxLength={12}
                   required
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  placeholder="123456"
+                  placeholder="Enter code from email"
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-transparent pl-9 pr-3 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-[#0F52BA]/30"
                 />
               </div>
               <div className="mt-1.5 flex items-center justify-between text-[11px]">
                 <span className="text-slate-500 dark:text-slate-400">
-                  Sent to {submittedIdentifier || (channel === "email" ? email : buildE164Phone(phone, countryCode))}
+                  Sent to {submittedEmail || email}
                 </span>
                 <button
                   type="button"

@@ -2,54 +2,40 @@ import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
+import { z } from "zod";
+import { getRuntimeConfig } from "@/lib/env";
+import { getRepository } from "@/lib/db";
+import { hashOtpCode } from "@/lib/auth/session";
+import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
-function formatSupabaseOtpError(rawMessage: string, channel: "email" | "phone"): string {
+function formatSupabaseOtpError(rawMessage: string): string {
   const lower = rawMessage.toLowerCase();
-  if (channel === "phone") {
-    if (
-      lower.includes("unsupported phone provider") ||
-      lower.includes("phone logins are disabled") ||
-      lower.includes("sms")
-    ) {
-      return `Phone SMS login is unavailable because no SMS provider is configured in Supabase Auth (${rawMessage}). Please sign in with Email OTP instead.`;
-    }
-    return rawMessage;
-  }
-
   if (
     lower.includes("rate limit") ||
     lower.includes("security purposes") ||
     lower.includes("too many requests")
   ) {
-    return `Email sending rate limit reached (${rawMessage}). Supabase's built-in emailer limits hourly sends—wait briefly or configure Custom SMTP in Supabase Auth.`;
+    return `Email sending rate limit exceeded (${rawMessage}). Supabase's default built-in email service only allows a few emails per hour. Configure Custom SMTP (e.g. Resend) in Supabase Auth and wait before requesting another code.`;
   }
   if (
     lower.includes("error sending confirmation") ||
     lower.includes("smtp") ||
     lower.includes("mail")
   ) {
-    return `Supabase could not send the verification email (${rawMessage}). Check Supabase Dashboard -> Authentication -> Emails / SMTP settings.`;
+    return `Supabase could not send the verification email (${rawMessage}). Verify your Custom SMTP host, port, credentials, and sender address in Supabase Dashboard -> Authentication -> SMTP Settings.`;
   }
   if (
     lower.includes("email logins are disabled") ||
     lower.includes("signups not allowed")
   ) {
-    return `Email login or signup is disabled in Supabase Auth (${rawMessage}). Enable the Email provider and signups in Supabase Dashboard -> Authentication.`;
+    return `Email login or signup is disabled in Supabase Auth (${rawMessage}). Enable the Email provider and signups in Supabase Dashboard -> Authentication -> Sign In / Providers.`;
   }
   return rawMessage;
 }
-import { z } from "zod";
-import { getRuntimeConfig } from "@/lib/env";
-import { getRepository } from "@/lib/db";
-import { hashOtpCode } from "@/lib/auth/session";
-import { normalizePhoneNumber } from "@/lib/security/validation";
-import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
 const RequestOtpSchema = z.object({
-  channel: z.enum(["phone", "email"]).default("phone"),
-  phone: z.string().optional(),
-  countryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
-  email: z.string().email().optional(),
+  channel: z.string().optional(),
+  email: z.string().trim().email().optional(),
 });
 
 export async function POST(req: Request) {
@@ -58,7 +44,10 @@ export async function POST(req: Request) {
     const ipLimit = checkRateLimit(`otp:ip:${ip}`, 15, 15 * 60 * 1000);
     if (!ipLimit.allowed) {
       return NextResponse.json(
-        { error: "Too many verification requests. Please wait before trying again." },
+        {
+          error: "Too many verification requests. Please wait before trying again.",
+          retryAfterSeconds: ipLimit.retryAfterSeconds,
+        },
         { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSeconds) } }
       );
     }
@@ -69,37 +58,36 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid verification request." }, { status: 400 });
     }
 
-    const { channel } = parsed.data;
-    let identifier: string | null = null;
-
-    if (channel === "email") {
-      if (!parsed.data.email) {
-        return NextResponse.json({ error: "Please enter a valid email address." }, { status: 400 });
-      }
-      identifier = parsed.data.email.trim().toLowerCase();
-    } else {
-      if (!parsed.data.phone) {
-        return NextResponse.json({ error: "Please enter a phone number." }, { status: 400 });
-      }
-      identifier = normalizePhoneNumber(
-        parsed.data.phone,
-        parsed.data.countryCode ?? "+91"
+    if (parsed.data.channel === "phone") {
+      return NextResponse.json(
+        { error: "Phone authentication is disabled. Please sign in or sign up using Email OTP." },
+        { status: 403 }
       );
-      if (!identifier) {
-        return NextResponse.json(
-          {
-            error:
-              "Enter a valid 10-digit Indian mobile number or international E.164 number (e.g. +919876543210).",
-          },
-          { status: 400 }
-        );
-      }
     }
 
-    const targetLimit = checkRateLimit(`otp:id:${identifier}`, 5, 10 * 60 * 1000);
+    if (!parsed.data.email) {
+      return NextResponse.json({ error: "Please enter a valid email address." }, { status: 400 });
+    }
+    const identifier = parsed.data.email.trim().toLowerCase();
+
+    const cooldownLimit = checkRateLimit(`otp:cooldown:${identifier}`, 1, 60 * 1000);
+    if (!cooldownLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Please wait ${cooldownLimit.retryAfterSeconds}s before requesting another verification email.`,
+          retryAfterSeconds: cooldownLimit.retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(cooldownLimit.retryAfterSeconds) } }
+      );
+    }
+
+    const targetLimit = checkRateLimit(`otp:id:${identifier}`, 5, 15 * 60 * 1000);
     if (!targetLimit.allowed) {
       return NextResponse.json(
-        { error: "Too many verification codes sent to this address. Try again shortly." },
+        {
+          error: "Too many verification codes sent to this email. Try again in a few minutes.",
+          retryAfterSeconds: targetLimit.retryAfterSeconds,
+        },
         { status: 429, headers: { "Retry-After": String(targetLimit.retryAfterSeconds) } }
       );
     }
@@ -107,17 +95,6 @@ export async function POST(req: Request) {
     const cfg = getRuntimeConfig();
 
     if (cfg.isSupabaseConfigured && cfg.supabaseUrl && cfg.supabaseAnonKey) {
-      if (channel === "phone" && !cfg.phoneOtpEnabled) {
-        return NextResponse.json(
-          {
-            error:
-              "Phone SMS login is unavailable until an SMS provider (Twilio, MessageBird, or Vonage) is configured in Supabase Auth and NEXT_PUBLIC_ENABLE_PHONE_OTP=true is set. Please sign in with Email OTP instead.",
-            code: "phone_provider_unconfigured",
-          },
-          { status: 503 }
-        );
-      }
-
       const cookieStore = await cookies();
       const pendingCookies: Array<{ name: string; value: string; options: CookieOptions }> = [];
       const supabase = createServerClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
@@ -131,59 +108,34 @@ export async function POST(req: Request) {
         },
       });
 
-      if (channel === "email") {
-        const origin = new URL(req.url).origin;
-        const callbackBase =
-          cfg.appUrl !== "http://localhost:3000" ? cfg.appUrl : origin;
-        const { error } = await supabase.auth.signInWithOtp({
-          email: identifier,
-          options: {
-            shouldCreateUser: true,
-            emailRedirectTo: `${callbackBase}/auth/callback`,
-          },
-        });
-        if (error) {
-          return NextResponse.json(
-            { error: formatSupabaseOtpError(error.message, "email") },
-            { status: error.status && error.status >= 400 ? error.status : 400 }
-          );
-        }
-        const res = NextResponse.json({
-          ok: true,
-          mode: "supabase",
-          channel: "email",
-          email: identifier,
-          message:
-            "Verification email sent. Enter the 6-digit code from your email or click the verification link inside.",
-        });
-        for (const { name, value, options } of pendingCookies) {
-          res.cookies.set(name, value, options);
-        }
-        return res;
-      }
-
+      const origin = new URL(req.url).origin;
+      const callbackBase =
+        cfg.appUrl !== "http://localhost:3000" ? cfg.appUrl : origin;
       const { error } = await supabase.auth.signInWithOtp({
-        phone: identifier,
+        email: identifier,
+        options: {
+          shouldCreateUser: true,
+          emailRedirectTo: `${callbackBase}/auth/callback`,
+        },
       });
       if (error) {
-        const lower = error.message.toLowerCase();
-        const isUnconfigured =
-          lower.includes("unsupported phone provider") ||
-          lower.includes("phone logins are disabled");
+        const secMatch = error.message.match(/after\s+(\d+)\s+seconds/i);
+        const retryAfterSeconds = secMatch ? Number(secMatch[1]) : undefined;
         return NextResponse.json(
           {
-            error: formatSupabaseOtpError(error.message, "phone"),
-            ...(isUnconfigured ? { code: "phone_provider_unconfigured" } : {}),
+            error: formatSupabaseOtpError(error.message),
+            ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
           },
-          { status: isUnconfigured ? 503 : 400 }
+          { status: error.status && error.status >= 400 ? error.status : 400 }
         );
       }
       const res = NextResponse.json({
         ok: true,
         mode: "supabase",
-        channel: "phone",
-        phone: identifier,
-        message: "Verification code sent via SMS.",
+        channel: "email",
+        email: identifier,
+        message:
+          "Verification email sent. Enter the 6-digit code from your email or click the verification link inside.",
       });
       for (const { name, value, options } of pendingCookies) {
         res.cookies.set(name, value, options);
@@ -210,8 +162,8 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       mode: "development",
-      channel,
-      ...(channel === "email" ? { email: identifier } : { phone: identifier }),
+      channel: "email",
+      email: identifier,
       devOtpPreview: devCode,
       message:
         "DEVELOPMENT MODE ONLY: External auth provider not configured. Use the preview OTP shown below to test locally.",

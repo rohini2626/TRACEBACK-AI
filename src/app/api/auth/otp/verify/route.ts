@@ -9,7 +9,6 @@ import {
   DEV_SESSION_COOKIE,
   hashOtpCode,
 } from "@/lib/auth/session";
-import { normalizePhoneNumber } from "@/lib/security/validation";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
 function formatVerifyOtpError(rawMessage: string): string {
@@ -24,10 +23,8 @@ function formatVerifyOtpError(rawMessage: string): string {
 }
 
 const VerifyOtpSchema = z.object({
-  channel: z.enum(["phone", "email"]).default("phone"),
-  phone: z.string().optional(),
-  countryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
-  email: z.string().email().optional(),
+  channel: z.string().optional(),
+  email: z.string().trim().email().optional(),
   code: z.string().trim().min(4).max(12),
   displayName: z.string().trim().min(2).max(80).optional(),
   homeCity: z.string().trim().max(100).optional(),
@@ -53,25 +50,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid verification details." }, { status: 400 });
     }
 
-    const { channel } = parsed.data;
-    let identifier: string | null = null;
-    if (channel === "email") {
-      if (!parsed.data.email) {
-        return NextResponse.json({ error: "Email address required." }, { status: 400 });
-      }
-      identifier = parsed.data.email.trim().toLowerCase();
-    } else {
-      if (!parsed.data.phone) {
-        return NextResponse.json({ error: "Phone number required." }, { status: 400 });
-      }
-      identifier = normalizePhoneNumber(
-        parsed.data.phone,
-        parsed.data.countryCode ?? "+91"
+    if (parsed.data.channel === "phone") {
+      return NextResponse.json(
+        { error: "Phone authentication is disabled. Please verify using Email OTP." },
+        { status: 403 }
       );
-      if (!identifier) {
-        return NextResponse.json({ error: "Invalid phone number." }, { status: 400 });
-      }
     }
+
+    if (!parsed.data.email) {
+      return NextResponse.json({ error: "Email address required." }, { status: 400 });
+    }
+    const identifier = parsed.data.email.trim().toLowerCase();
 
     const cfg = getRuntimeConfig();
     const repo = getRepository();
@@ -90,40 +79,27 @@ export async function POST(req: Request) {
         },
       });
 
-      const verifyRes =
-        channel === "email"
-          ? await supabase.auth.verifyOtp({
-              email: identifier,
-              token: parsed.data.code,
-              type: "email",
-            })
-          : await supabase.auth.verifyOtp({
-              phone: identifier,
-              token: parsed.data.code,
-              type: "sms",
-            });
+      const verifyRes = await supabase.auth.verifyOtp({
+        email: identifier,
+        token: parsed.data.code,
+        type: "email",
+      });
 
       if (verifyRes.error || !verifyRes.data.user) {
         const msg = verifyRes.error?.message
           ? formatVerifyOtpError(verifyRes.error.message)
           : "Invalid or expired verification code.";
-        return NextResponse.json(
-          { error: msg },
-          { status: 401 }
-        );
+        return NextResponse.json({ error: msg }, { status: 401 });
       }
 
       const existing = await repo.getProfileById(verifyRes.data.user.id);
       const fallbackName =
-        channel === "email"
-          ? identifier.split("@")[0]?.replace(/[^a-zA-Z0-9 _.-]/g, "") || "Community Member"
-          : "Community Member";
+        identifier.split("@")[0]?.replace(/[^a-zA-Z0-9 _.-]/g, "") || "Community Member";
       const safeDefaultName = fallbackName.length >= 2 ? fallbackName.slice(0, 80) : "Community Member";
 
       const profile = await repo.upsertProfile({
         id: verifyRes.data.user.id,
-        phone: channel === "phone" ? identifier : existing?.phone ?? null,
-        email: channel === "email" ? identifier : existing?.email ?? null,
+        email: identifier,
         displayName: parsed.data.displayName ?? existing?.displayName ?? safeDefaultName,
         homeCity: parsed.data.homeCity ?? existing?.homeCity ?? "",
         preferredArea: parsed.data.preferredArea ?? existing?.preferredArea ?? "",
@@ -161,20 +137,14 @@ export async function POST(req: Request) {
       );
     }
 
-    const existing =
-      channel === "email"
-        ? await repo.getProfileByEmail(identifier)
-        : await repo.getProfileByPhone(identifier);
+    const existing = await repo.getProfileByEmail(identifier);
 
     const devFallbackName =
-      channel === "email"
-        ? identifier.split("@")[0]?.replace(/[^a-zA-Z0-9 _.-]/g, "") || "Community Member"
-        : "Community Member";
+      identifier.split("@")[0]?.replace(/[^a-zA-Z0-9 _.-]/g, "") || "Community Member";
     const safeDevName = devFallbackName.length >= 2 ? devFallbackName.slice(0, 80) : "Community Member";
 
     const profile = await repo.upsertProfile({
-      phone: channel === "phone" ? identifier : existing?.phone ?? null,
-      email: channel === "email" ? identifier : existing?.email ?? null,
+      email: identifier,
       displayName: parsed.data.displayName ?? existing?.displayName ?? safeDevName,
       homeCity: parsed.data.homeCity ?? existing?.homeCity ?? "",
       preferredArea: parsed.data.preferredArea ?? existing?.preferredArea ?? "",

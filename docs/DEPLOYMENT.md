@@ -9,29 +9,22 @@
    - `supabase/migrations/003_email_auth_and_indexes.sql`
    - `supabase/migrations/004_security_hardening_rls.sql`
    - `supabase/migrations/005_auth_user_trigger.sql`
-3. **Authentication (Email OTP + Phone OTP)**:
+3. **Authentication (Email-Only OTP + Custom SMTP)**:
    - **Email OTP / Verification (Custom SMTP + Branded Template)**:
-     - In Supabase Dashboard → **Authentication → Providers → Email**, ensure **Enable Email provider** and **Allow new users to sign up** are enabled.
+     - In Supabase Dashboard → **Authentication → Providers → Email**, ensure **Enable Email provider** and **Allow new users to sign up** are enabled, and **Phone** remains **Disabled**.
      - Under **Authentication → URL Configuration**, set **Site URL** to `https://your-domain.vercel.app` (or `http://localhost:3106` while testing locally) and add `http://localhost:3106/auth/callback` and `https://your-domain.vercel.app/auth/callback` to **Redirect URLs**.
-     - **Custom SMTP or Send Email Hook (Required for real users)**: Supabase's built-in email service is limited to ~2–4 emails/hour and is only for internal testing. Under **Authentication → Emails → SMTP Settings**, enable Custom SMTP using a verified domain via **Resend**, **Postmark**, **SendGrid**, or **Amazon SES** (host, port `587`/`465`, SMTP username, password/API key, and sender email), OR attach an Edge Function / HTTPS endpoint under **Authentication → Hooks → Send Email Hook**.
-     - **Branded Email OTP Template**: Under **Authentication → Email Templates → Magic Link**, set subject to `Your Traceback AI verification code` and include both `{{ .Token }}` (for 6-digit OTP entry) and `{{ .ConfirmationURL }}`:
+     - **Custom SMTP (Resend — Required for multi-user public Email OTP)**: Supabase's built-in emailer limits sends to **2 emails/hour**. Under **Authentication → Emails → SMTP Settings**, enable Custom SMTP using your Resend SMTP settings (`Host: smtp.resend.com`, `Port: 465`, `Username: resend`, `Password: <Resend Sending API Key>`).
+     - **Domain Verification in Resend**: Without a verified custom domain, Resend's `onboarding@resend.dev` sender only delivers to your own Resend account email. To email all public users, register any low-cost domain (recommended: a subdomain like `mail.yourdomain.com`), add the DKIM/SPF/MX DNS records in your registrar, wait for Verified status in Resend → **Domains**, and set Supabase **Sender email** to `auth@mail.yourdomain.com`.
+     - **Branded Email OTP Template**: Under **Authentication → Email Templates → Magic Link** (and **Confirm sign up**), set subject to `Your Traceback AI verification code` and include both `{{ .Token }}` (for OTP entry) and `{{ .ConfirmationURL }}`:
        ```html
        <h2>Verify your Traceback AI account</h2>
-       <p>Enter this 6-digit verification code in Traceback AI:</p>
+       <p>Enter this verification code in Traceback AI:</p>
        <p style="font-size:24px;font-weight:700;letter-spacing:4px;">{{ .Token }}</p>
        <p>Or confirm directly in one click: <a href="{{ .ConfirmationURL }}">Sign in to Traceback AI</a></p>
        <p style="color:#64748b;font-size:12px;">If you did not request this code, you can ignore this email.</p>
        ```
-   - **Phone OTP & India SMS Delivery (+91 / DLT Requirements)**:
-     - Phone login remains clearly marked as **Unavailable** in Supabase mode until an SMS provider is connected, tested, and `NEXT_PUBLIC_ENABLE_PHONE_OTP=true` is set.
-     - Under **Authentication → Providers → Phone**, enable **Phone provider** and configure a supported provider:
-       - **Twilio / Vonage / MessageBird** (built into Supabase Auth), OR a **Custom SMS Hook** (**Authentication → Hooks → Send SMS Hook**) forwarding to an Indian SMS gateway (**MSG91**, **Gupshup**, **Kaleyra**, or **2Factor**).
-     - **Mandatory India TRAI DLT Checklist for `+91` SMS Delivery**:
-       1. Register your **Principal Entity (PE ID)** on a DLT portal (Jio TrueConnect, Airtel DLT, Vodafone Idea Vilpower, or BSNL).
-       2. Register a 6-character **Sender ID / Header** (Transactional / Service Implicit).
-       3. Register and get approval for the exact **OTP Content Template (Template ID)**, e.g. `Your Traceback AI verification code is {#var#}. Valid for 10 minutes.`. Ensure Supabase's SMS template (**Authentication → Email/SMS Templates → SMS**) matches the approved DLT template verbatim using `{{ .Code }}` in place of `{#var#}`.
-       4. Complete **PE–TM (Entity to Telemarketer) Chain Binding** in your DLT portal and enter your approved **PE ID**, **Template ID**, and **Sender ID** securely in your SMS provider / Edge Function secrets (never in frontend code or Git).
-       5. Set `NEXT_PUBLIC_ENABLE_PHONE_OTP=true` in `.env.local` / Vercel only after verifying a live test OTP SMS delivery.
+   - **Vercel Public Access (Deployment Protection)**:
+     - If visiting your Vercel URL redirects to `vercel.com/sso-api` (`Protected by Vercel Authentication`), open **Vercel Project → Settings → Deployment Protection** and disable **Vercel Authentication** for Production (or switch to Standard Protection without SSO lock) so public citizens can open the site without a Vercel login.
 4. **Storage**:
    - Verify the `civic-media` bucket exists under **Storage** (created by `002_storage_and_realtime.sql`) with public read access and authenticated upload policies.
 5. **Promote a Moderator Account**:
