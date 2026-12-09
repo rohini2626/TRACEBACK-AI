@@ -47,7 +47,7 @@ import { InteractiveCivicMap } from "@/components/InteractiveCivicMap";
 type AuthorityTab = "overview" | "cases" | "map" | "departments" | "analytics" | "settings";
 
 export default function AuthorityPortalPage() {
-  const { user, loading: authLoading, subscribeRealtime } = useApp();
+  const { user, loading: authLoading, authMode, subscribeRealtime } = useApp();
 
   const [activeTab, setActiveTab] = useState<AuthorityTab>("overview");
   const [overview, setOverview] = useState<
@@ -335,7 +335,31 @@ export default function AuthorityPortalPage() {
     loadOverviewAndUsers();
   };
 
-  if (!authLoading && !isAuthorized) {
+  if (authLoading) {
+    return (
+      <div className="civic-card mx-auto max-w-lg p-8 text-center space-y-3">
+        <ShieldCheck className="mx-auto h-9 w-9 text-[#0F52BA] animate-pulse" />
+        <h1 className="text-base font-semibold">Checking Authority Portal Access…</h1>
+        <p className="text-xs text-slate-500">Verifying your authenticated session and role.</p>
+      </div>
+    );
+  }
+
+  if (authMode === "unconfigured") {
+    return (
+      <div className="civic-card mx-auto max-w-lg p-8 text-center space-y-3 border border-rose-200 dark:border-rose-900">
+        <AlertTriangle className="mx-auto h-9 w-9 text-rose-500" />
+        <h1 className="text-lg font-semibold">Supabase Configuration Required</h1>
+        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+          This deployment cannot access authority accounts or shared civic issues until{" "}
+          <code>NEXT_PUBLIC_SUPABASE_URL</code>, <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>, and{" "}
+          <code>SUPABASE_SERVICE_ROLE_KEY</code> are configured in your hosting environment.
+        </p>
+      </div>
+    );
+  }
+
+  if (!isAuthorized) {
     return (
       <div className="civic-card mx-auto max-w-lg p-8 text-center space-y-3">
         <Lock className="mx-auto h-9 w-9 text-slate-400" />
@@ -353,7 +377,7 @@ export default function AuthorityPortalPage() {
             Citizen Feed
           </Link>
           <Link
-            href="/auth"
+            href="/auth?next=/authority"
             className="rounded-xl bg-[#0F52BA] px-4 py-2 text-xs font-medium text-white"
           >
             Sign In

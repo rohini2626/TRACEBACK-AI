@@ -25,7 +25,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [authMode, setAuthMode] = useState<"supabase" | "development" | "unconfigured">("development");
+  const [authMode, setAuthMode] = useState<"supabase" | "development" | "unconfigured">("unconfigured");
   const [phoneOtpEnabled, setPhoneOtpEnabled] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);

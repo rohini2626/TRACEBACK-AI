@@ -17,6 +17,7 @@ export interface RuntimeConfig {
   isDevModeEnabled: boolean;
   isProduction: boolean;
   isDeployedProduction: boolean;
+  isVercelDeployment: boolean;
 }
 
 export interface ProductionReadinessReport {
@@ -29,6 +30,10 @@ export interface ProductionReadinessReport {
   devModeActive: boolean;
   missingRequiredForProduction: string[];
   missingOptionalRecommended: string[];
+}
+
+export function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(url.trim());
 }
 
 function cleanEnv(value: string | undefined): string | null {
@@ -60,12 +65,18 @@ export function getRuntimeConfig(): RuntimeConfig {
 
   const isProduction = process.env.NODE_ENV === "production";
   const isDeployedProduction = process.env.VERCEL_ENV === "production";
+  const isVercelDeployment = Boolean(
+    process.env.VERCEL === "1" || process.env.VERCEL_ENV || process.env.VERCEL_URL
+  );
   const explicitDevFlag = process.env.ENABLE_DEV_MODE === "true";
 
   // Development mode is strictly impossible when Supabase is configured,
-  // when ENABLE_DEV_MODE is not enabled in production, or on Vercel Production deployments.
+  // on any Vercel deployment (production or preview), or when ENABLE_DEV_MODE is disabled in production.
   const isDevModeEnabled =
-    !isSupabaseConfigured && !isDeployedProduction && (explicitDevFlag || !isProduction);
+    !isSupabaseConfigured &&
+    !isDeployedProduction &&
+    !isVercelDeployment &&
+    (explicitDevFlag || !isProduction);
   const phoneOtpEnabled =
     process.env.NEXT_PUBLIC_ENABLE_PHONE_OTP === "true" || isDevModeEnabled;
 
@@ -74,8 +85,21 @@ export function getRuntimeConfig(): RuntimeConfig {
   const sessionSecret =
     rawSecret ?? "traceback-ai-dev-only-ephemeral-secret-change-in-production";
 
+  const vercelProdHost = cleanEnv(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  const vercelHost = cleanEnv(process.env.VERCEL_URL);
+  const vercelOrigin = vercelProdHost
+    ? `https://${vercelProdHost}`
+    : vercelHost
+    ? `https://${vercelHost}`
+    : null;
+  const configuredAppUrl = cleanEnv(process.env.NEXT_PUBLIC_APP_URL);
+  const safeAppUrl =
+    configuredAppUrl && !((isVercelDeployment || isProduction) && isLocalhostUrl(configuredAppUrl))
+      ? configuredAppUrl
+      : vercelOrigin ?? (isVercelDeployment || isProduction ? "" : "http://localhost:3106");
+
   return {
-    appUrl: cleanEnv(process.env.NEXT_PUBLIC_APP_URL) ?? "http://localhost:3000",
+    appUrl: safeAppUrl,
     supabaseUrl,
     supabaseAnonKey,
     supabaseServiceRoleKey,
@@ -93,7 +117,28 @@ export function getRuntimeConfig(): RuntimeConfig {
     isDevModeEnabled,
     isProduction,
     isDeployedProduction,
+    isVercelDeployment,
   };
+}
+
+/**
+ * Resolves the canonical public origin for auth redirects and callbacks.
+ * Never returns a localhost origin when the incoming request is on a deployed domain.
+ */
+export function resolvePublicOrigin(req: Request): string {
+  const cfg = getRuntimeConfig();
+  const forwardedHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const forwardedProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  const reqOrigin = forwardedHost
+    ? `${forwardedProto}://${forwardedHost}`
+    : new URL(req.url).origin;
+
+  if (cfg.appUrl && /^https?:\/\//i.test(cfg.appUrl)) {
+    if (!isLocalhostUrl(cfg.appUrl) || isLocalhostUrl(reqOrigin)) {
+      return cfg.appUrl.replace(/\/+$/, "");
+    }
+  }
+  return reqOrigin.replace(/\/+$/, "");
 }
 
 export function getProductionReadiness(): ProductionReadinessReport {
@@ -114,7 +159,7 @@ export function getProductionReadiness(): ProductionReadinessReport {
   if (!cfg.isAIConfigured) {
     missingOptional.push("GEMINI_API_KEY (or OPENAI_API_KEY)");
   }
-  if (!cleanEnv(process.env.NEXT_PUBLIC_APP_URL)) {
+  if (!cleanEnv(process.env.NEXT_PUBLIC_APP_URL) || isLocalhostUrl(cfg.appUrl)) {
     missingOptional.push("NEXT_PUBLIC_APP_URL");
   }
 

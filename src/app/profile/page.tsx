@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Bell, Bookmark, Check, FileText, MapPin, Navigation, Save, User as UserIcon } from "lucide-react";
+import { Bell, Bookmark, Check, FileText, LogOut, MapPin, Navigation, Save, ShieldCheck, User as UserIcon } from "lucide-react";
 import type { AppNotification, CivicReport } from "@/types/civic";
 import { useApp } from "@/components/AppProvider";
 import { ReportCard } from "@/components/ReportCard";
@@ -15,7 +15,7 @@ import {
 } from "@/lib/location/location-state";
 
 export default function ProfilePage() {
-  const { user, loading, refreshSession } = useApp();
+  const { user, loading, refreshSession, logout } = useApp();
   const [tab, setTab] = useState<"settings" | "my_reports" | "bookmarks" | "notifications">("my_reports");
 
   const [displayName, setDisplayName] = useState("");
@@ -191,6 +191,23 @@ export default function ProfilePage() {
           >
             <Bookmark className="h-3.5 w-3.5" />
             Saved ({bookmarks.length})
+          </button>
+          {(user?.role === "authority" || user?.role === "moderator" || user?.role === "admin") && (
+            <Link
+              href="/authority"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F52BA] px-3 py-1.5 text-xs font-medium text-white"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Authority Portal
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={logout}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-subtle)]"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign Out
           </button>
         </div>
       </div>

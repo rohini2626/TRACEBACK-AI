@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { z } from "zod";
-import { getRuntimeConfig } from "@/lib/env";
+import { getRuntimeConfig, resolvePublicOrigin } from "@/lib/env";
 import { getRepository } from "@/lib/db";
 import { hashOtpCode } from "@/lib/auth/session";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
@@ -36,6 +36,7 @@ function formatSupabaseOtpError(rawMessage: string): string {
 const RequestOtpSchema = z.object({
   channel: z.string().optional(),
   email: z.string().trim().email().optional(),
+  next: z.string().optional(),
 });
 
 export async function POST(req: Request) {
@@ -108,14 +109,20 @@ export async function POST(req: Request) {
         },
       });
 
-      const origin = new URL(req.url).origin;
-      const callbackBase =
-        cfg.appUrl !== "http://localhost:3000" ? cfg.appUrl : origin;
+      const callbackBase = resolvePublicOrigin(req);
+      const rawNext = parsed.data.next?.trim();
+      const safeNext =
+        rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
+          ? rawNext
+          : null;
+      const emailRedirectTo = safeNext
+        ? `${callbackBase}/auth/callback?next=${encodeURIComponent(safeNext)}`
+        : `${callbackBase}/auth/callback`;
       const { error } = await supabase.auth.signInWithOtp({
         email: identifier,
         options: {
           shouldCreateUser: true,
-          emailRedirectTo: `${callbackBase}/auth/callback`,
+          emailRedirectTo,
         },
       });
       if (error) {

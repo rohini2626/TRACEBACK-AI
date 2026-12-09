@@ -27,18 +27,34 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, unreadNotifications, theme, toggleTheme, logout, authMode, realtimeConnected } =
-    useApp();
+  const {
+    user,
+    loading: authLoading,
+    unreadNotifications,
+    theme,
+    toggleTheme,
+    logout,
+    authMode,
+    realtimeConnected,
+  } = useApp();
 
   const isModerator =
     user?.role === "authority" || user?.role === "moderator" || user?.role === "admin";
 
   return (
     <div className="min-h-screen flex flex-col pb-20 md:pb-0">
-      {authMode === "development" && (
+      {!authLoading && authMode === "development" && (
         <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-900/70 px-4 py-1.5 text-center text-xs text-amber-900 dark:text-amber-200">
           <span className="font-semibold">Development Mode:</span> Using local SQLite &amp; dev OTP auth. Set Supabase credentials and{" "}
           <code className="font-mono bg-amber-100/80 dark:bg-amber-900/60 px-1 rounded">ENABLE_DEV_MODE=false</code> before public deployment.
+        </div>
+      )}
+      {!authLoading && authMode === "unconfigured" && (
+        <div className="bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-900/70 px-4 py-1.5 text-center text-xs text-rose-900 dark:text-rose-200">
+          <span className="font-semibold">Production Setup Incomplete:</span> Configure{" "}
+          <code className="font-mono bg-rose-100/80 dark:bg-rose-900/60 px-1 rounded">NEXT_PUBLIC_SUPABASE_URL</code>,{" "}
+          <code className="font-mono bg-rose-100/80 dark:bg-rose-900/60 px-1 rounded">NEXT_PUBLIC_SUPABASE_ANON_KEY</code>, and{" "}
+          <code className="font-mono bg-rose-100/80 dark:bg-rose-900/60 px-1 rounded">SUPABASE_SERVICE_ROLE_KEY</code> in your deployment settings.
         </div>
       )}
 
@@ -131,7 +147,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   onClick={logout}
                   title="Sign out"
                   aria-label="Sign out"
-                  className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors"
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
@@ -193,6 +209,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <BarChart3 className="h-5 w-5" />
           Insights
         </Link>
+        {isModerator && (
+          <Link
+            href="/authority"
+            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-medium ${
+              pathname === "/authority" || pathname === "/moderation"
+                ? "text-[#0F52BA] dark:text-[#4D8DFF]"
+                : "text-slate-500 dark:text-slate-400"
+            }`}
+          >
+            <ShieldCheck className="h-5 w-5" />
+            Authority
+          </Link>
+        )}
         <Link
           href={user ? "/profile" : "/auth"}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-medium ${

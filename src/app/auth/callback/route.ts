@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
-import { getRuntimeConfig } from "@/lib/env";
+import { getRuntimeConfig, resolvePublicOrigin } from "@/lib/env";
 import { getRepository } from "@/lib/db";
 
 export async function GET(req: Request) {
@@ -13,12 +13,13 @@ export async function GET(req: Request) {
   const next = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/";
 
   const cfg = getRuntimeConfig();
+  const publicOrigin = resolvePublicOrigin(req);
   if (!cfg.isSupabaseConfigured || !cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    return NextResponse.redirect(new URL("/auth", req.url));
+    return NextResponse.redirect(`${publicOrigin}/auth`);
   }
 
   const cookieStore = await cookies();
-  const redirectRes = NextResponse.redirect(new URL(next, req.url));
+  const redirectRes = NextResponse.redirect(`${publicOrigin}${next}`);
 
   const supabase = createServerClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
     cookies: {
@@ -79,5 +80,5 @@ export async function GET(req: Request) {
     }
   }
 
-  return NextResponse.redirect(new URL("/auth?error=verification_failed", req.url));
+  return NextResponse.redirect(`${publicOrigin}/auth?error=verification_failed`);
 }

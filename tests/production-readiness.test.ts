@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { getProductionReadiness, getRuntimeConfig } from "@/lib/env";
+import { getProductionReadiness, getRuntimeConfig, resolvePublicOrigin } from "@/lib/env";
 import { POST as otpRequestPost } from "@/app/api/auth/otp/request/route";
 import { POST as otpVerifyPost } from "@/app/api/auth/otp/verify/route";
 import { POST as devModPost } from "@/app/api/auth/dev-moderator/route";
@@ -227,5 +227,38 @@ describe("Production readiness & dev-bypass lockout checks", () => {
     const secondJson = (await second.json()) as { error?: string; retryAfterSeconds?: number };
     expect(secondJson.retryAfterSeconds).toBeGreaterThanOrEqual(1);
     expect(secondJson.error).toContain("wait");
+  });
+
+  it("never enables dev mode on Vercel preview or leaks localhost in resolvePublicOrigin", () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.VERCEL = "1";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = "traceback-ai-agnes-ai1.vercel.app";
+    process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3106";
+    process.env.ENABLE_DEV_MODE = "true";
+
+    const cfg = getRuntimeConfig();
+    expect(cfg.isVercelDeployment).toBe(true);
+    expect(cfg.isDevModeEnabled).toBe(false);
+    expect(cfg.appUrl).toBe("https://traceback-ai-agnes-ai1.vercel.app");
+
+    const resolvedFromProxy = resolvePublicOrigin(
+      new Request("http://internal-runtime/api/auth/otp/request", {
+        headers: {
+          "x-forwarded-host": "traceback-ai-agnes-ai1.vercel.app",
+          "x-forwarded-proto": "https",
+        },
+      })
+    );
+    expect(resolvedFromProxy).toBe("https://traceback-ai-agnes-ai1.vercel.app");
+
+    delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    delete process.env.VERCEL_URL;
+    const resolvedFallback = resolvePublicOrigin(
+      new Request("https://traceback-ai-agnes-ai1.vercel.app/auth/callback")
+    );
+    expect(resolvedFallback).toBe("https://traceback-ai-agnes-ai1.vercel.app");
   });
 });

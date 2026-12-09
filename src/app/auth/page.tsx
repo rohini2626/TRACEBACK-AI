@@ -22,12 +22,17 @@ export default function AuthPage() {
   const [devPreviewCode, setDevPreviewCode] = useState<string | null>(null);
   const [needsRegistration, setNeedsRegistration] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [nextPath, setNextPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+    const rawNext = params.get("next");
+    if (rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")) {
+      setNextPath(rawNext);
+    }
     if (params.get("error") === "verification_failed") {
       setError(
         "Email verification link expired or could not be verified. Please request a fresh verification code."
@@ -51,7 +56,7 @@ export default function AuthPage() {
       const res = await fetch("/api/auth/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channel: "email", email }),
+        body: JSON.stringify({ channel: "email", email, next: nextPath ?? undefined }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -117,7 +122,7 @@ export default function AuthPage() {
         return;
       }
       await refreshSession();
-      router.push(data.needsProfileCompletion ? "/profile?tab=settings" : "/");
+      router.push(nextPath ?? (data.needsProfileCompletion ? "/profile?tab=settings" : "/"));
     } catch {
       setError("Network error while verifying code.");
     } finally {
@@ -136,7 +141,7 @@ export default function AuthPage() {
         return;
       }
       await refreshSession();
-      router.push("/moderation");
+      router.push(nextPath ?? "/authority");
     } finally {
       setLoading(false);
     }
