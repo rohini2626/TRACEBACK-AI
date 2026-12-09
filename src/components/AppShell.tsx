@@ -30,7 +30,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, unreadNotifications, theme, toggleTheme, logout, authMode, realtimeConnected } =
     useApp();
 
-  const isModerator = user?.role === "moderator" || user?.role === "admin";
+  const isModerator =
+    user?.role === "authority" || user?.role === "moderator" || user?.role === "admin";
 
   return (
     <div className="min-h-screen flex flex-col pb-20 md:pb-0">
@@ -72,15 +73,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })}
               {isModerator && (
                 <Link
-                  href="/moderation"
+                  href="/authority"
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                    pathname === "/moderation"
+                    pathname === "/authority" || pathname === "/moderation"
                       ? "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
                       : "text-slate-600 hover:bg-slate-100/70 dark:text-slate-400 dark:hover:bg-slate-800/60"
                   }`}
                 >
                   <ShieldCheck className="h-4 w-4" />
-                  Moderate
+                  Authority
                 </Link>
               )}
             </nav>

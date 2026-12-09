@@ -312,7 +312,7 @@ export default function AuthPage() {
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 py-2 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/50"
             >
               <ShieldCheck className="h-4 w-4" />
-              Sign in as Development Moderator
+              Sign in as Development Authority Officer
             </button>
           </div>
         )}

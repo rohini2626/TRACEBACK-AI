@@ -71,8 +71,14 @@ export const ISSUE_STATUSES = [
   "reported",
   "under_review",
   "acknowledged",
+  "approved",
+  "assigned",
   "in_progress",
+  "verification_pending",
   "resolved",
+  "reopened",
+  "rejected",
+  "duplicate",
 ] as const;
 
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
@@ -96,22 +102,105 @@ export const STATUS_META: Record<
     dotClass: "bg-sky-600",
     badgeClass: "bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60",
   },
+  approved: {
+    label: "Approved",
+    dotClass: "bg-blue-600",
+    badgeClass: "bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/60",
+  },
+  assigned: {
+    label: "Assigned",
+    dotClass: "bg-violet-600",
+    badgeClass: "bg-violet-50 text-violet-800 border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800/60",
+  },
   in_progress: {
-    label: "In progress",
+    label: "Work in progress",
     dotClass: "bg-indigo-600",
     badgeClass: "bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/60",
+  },
+  verification_pending: {
+    label: "Verification pending",
+    dotClass: "bg-teal-600",
+    badgeClass: "bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800/60",
   },
   resolved: {
     label: "Resolved",
     dotClass: "bg-emerald-600",
     badgeClass: "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60",
   },
+  reopened: {
+    label: "Reopened",
+    dotClass: "bg-orange-600",
+    badgeClass: "bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800/60",
+  },
+  rejected: {
+    label: "Rejected",
+    dotClass: "bg-rose-600",
+    badgeClass: "bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60",
+  },
+  duplicate: {
+    label: "Duplicate",
+    dotClass: "bg-zinc-500",
+    badgeClass: "bg-zinc-100 text-zinc-700 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700",
+  },
 };
 
 export const SEVERITY_LEVELS = ["low", "moderate", "high", "critical"] as const;
 export type SeverityLevel = (typeof SEVERITY_LEVELS)[number];
 
-export type UserRole = "citizen" | "moderator" | "admin";
+export const PRIORITY_LEVELS = ["low", "medium", "high", "urgent"] as const;
+export type PriorityLevel = (typeof PRIORITY_LEVELS)[number];
+
+export const PRIORITY_META: Record<PriorityLevel, { label: string; badgeClass: string }> = {
+  low: {
+    label: "Low",
+    badgeClass: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+  },
+  medium: {
+    label: "Medium",
+    badgeClass: "bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60",
+  },
+  high: {
+    label: "High",
+    badgeClass: "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60",
+  },
+  urgent: {
+    label: "Urgent",
+    badgeClass: "bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60",
+  },
+};
+
+export const LOCATION_SOURCES = [
+  "gps",
+  "manual_pin",
+  "address_search",
+  "profile_default",
+  "manual_text",
+] as const;
+export type LocationSource = (typeof LOCATION_SOURCES)[number];
+
+export type UserRole = "citizen" | "authority" | "moderator" | "admin";
+
+export interface CivicDepartment {
+  id: string;
+  name: string;
+  code: string;
+  description: string;
+  isDemo: boolean;
+  createdAt: string;
+}
+
+export interface IssueAuditLogItem {
+  id: string;
+  issueId: string;
+  actorId: string | null;
+  actorName: string;
+  actorRole: UserRole;
+  action: string;
+  previousValue: string | null;
+  newValue: string | null;
+  note: string;
+  createdAt: string;
+}
 
 export interface UserProfile {
   id: string;
@@ -207,6 +296,17 @@ export interface CivicIssue {
   coverMediaUrl: string | null;
   createdBy: string;
   verifiedAuthorityNote: string | null;
+  priorityLevel: PriorityLevel;
+  departmentId: string | null;
+  departmentName: string | null;
+  assignedTo: string | null;
+  assignedToName: string | null;
+  expectedCompletionDate: string | null;
+  rejectionReason: string | null;
+  duplicateOfIssueId: string | null;
+  resolutionSummary: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
@@ -236,6 +336,12 @@ export interface CivicReport {
   lat: number | null;
   lng: number | null;
   shareExactLocation: boolean;
+  locationSource: LocationSource;
+  locationAccuracyMeters: number | null;
+  formattedAddress: string | null;
+  originalLat: number | null;
+  originalLng: number | null;
+  originalArea: string | null;
   matchType: "original" | "exact_duplicate" | "visual_similar" | "related_issue";
   matchConfidence: number;
   matchSignals: DuplicateSignals | Record<string, never>;
@@ -272,6 +378,7 @@ export interface IssueUpdateItem {
   mediaType: "image" | "video" | null;
   previousStatus: IssueStatus | null;
   newStatus: IssueStatus | null;
+  isInternal: boolean;
   createdAt: string;
 }
 
@@ -324,6 +431,9 @@ export const CreateReportSchema = z.object({
   lat: z.number().min(-90).max(90).nullable().optional(),
   lng: z.number().min(-180).max(180).nullable().optional(),
   shareExactLocation: z.boolean().default(false),
+  locationSource: z.enum(LOCATION_SOURCES).default("manual_text"),
+  locationAccuracyMeters: z.number().min(0).max(100000).nullable().optional(),
+  formattedAddress: z.string().trim().max(240).nullable().optional(),
   linkedIssueId: z.string().uuid().nullable().optional(),
   linkAction: z.enum(["auto", "connect", "new_issue"]).default("auto"),
   title: z.string().trim().max(160).optional(),

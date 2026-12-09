@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
   AnalyticsSummary,
+  AuthorityCasePatch,
+  AuthorityOverviewSummary,
   CivicRepository,
   CreateReportInput,
   CreateReportResult,
@@ -10,12 +12,16 @@ import type {
   AIAnalysisResult,
   AppNotification,
   CivicCategory,
+  CivicDepartment,
   CivicIssue,
   CivicReport,
   DuplicateCandidate,
+  IssueAuditLogItem,
   IssueStatus,
   IssueUpdateItem,
+  LocationSource,
   ModerationFlag,
+  PriorityLevel,
   ReportComment,
   UserProfile,
   UserRole,
@@ -25,6 +31,10 @@ import { buildAISystemSummary, computeIssuePriority } from "@/lib/ai/vision";
 import { obfuscateCoordinates } from "@/lib/security/privacy";
 import { publishRealtimeEvent } from "@/lib/realtime/bus";
 import { formatApproximateDistance } from "@/lib/location/geocoding";
+import {
+  buildAuthorityOverviewSummary,
+  filterAuthorityIssuesList,
+} from "@/lib/db/authority-metrics";
 
 export class SupabaseCivicRepository implements CivicRepository {
   private admin: SupabaseClient;
@@ -58,17 +68,20 @@ export class SupabaseCivicRepository implements CivicRepository {
     row: Record<string, unknown>,
     followingSet?: Set<string>,
     refLat?: number | null,
-    refLng?: number | null
+    refLng?: number | null,
+    includeExactCoords = false,
+    assigneeMap?: Map<string, string>
   ): CivicIssue {
     const id = String(row.id);
     const rawLat = typeof row.lat === "number" ? row.lat : null;
     const rawLng = typeof row.lng === "number" ? row.lng : null;
-    const coords = obfuscateCoordinates(rawLat, rawLng, false);
+    const coords = obfuscateCoordinates(rawLat, rawLng, includeExactCoords);
     let distanceKm: number | null = null;
     if (refLat !== undefined && refLat !== null && refLng !== undefined && refLng !== null) {
       const rawDist = haversineDistanceKm(refLat, refLng, rawLat, rawLng);
       distanceKm = rawDist !== null ? Number(rawDist.toFixed(1)) : null;
     }
+    const assignedTo = row.assigned_to ? String(row.assigned_to) : null;
 
     return {
       id,
@@ -96,6 +109,17 @@ export class SupabaseCivicRepository implements CivicRepository {
       coverMediaUrl: row.cover_media_url ? String(row.cover_media_url) : null,
       createdBy: String(row.created_by),
       verifiedAuthorityNote: row.verified_authority_note ? String(row.verified_authority_note) : null,
+      priorityLevel: (row.priority_level as PriorityLevel) || "medium",
+      departmentId: row.department_id ? String(row.department_id) : null,
+      departmentName: row.department_name ? String(row.department_name) : null,
+      assignedTo,
+      assignedToName: assignedTo && assigneeMap ? assigneeMap.get(assignedTo) ?? null : null,
+      expectedCompletionDate: row.expected_completion_date ? String(row.expected_completion_date) : null,
+      rejectionReason: row.rejection_reason ? String(row.rejection_reason) : null,
+      duplicateOfIssueId: row.duplicate_of_issue_id ? String(row.duplicate_of_issue_id) : null,
+      resolutionSummary: row.resolution_summary ? String(row.resolution_summary) : null,
+      resolvedBy: row.resolved_by ? String(row.resolved_by) : null,
+      resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       lastActivityAt: String(row.last_activity_at),
@@ -111,14 +135,20 @@ export class SupabaseCivicRepository implements CivicRepository {
       liked: Set<string>;
       bookmarked: Set<string>;
       followingIssues: Set<string>;
-    }
+    },
+    includeExactCoords = false
   ): CivicReport {
     const profile = (row.profiles as Record<string, unknown> | undefined) ?? {};
     const issueRow = row.civic_issues as Record<string, unknown> | undefined;
-    const shareExact = Boolean(row.share_exact_location);
+    const shareExact = Boolean(row.share_exact_location) || includeExactCoords;
     const coords = obfuscateCoordinates(
       typeof row.lat === "number" ? row.lat : null,
       typeof row.lng === "number" ? row.lng : null,
+      shareExact
+    );
+    const origCoords = obfuscateCoordinates(
+      typeof row.original_lat === "number" ? row.original_lat : (typeof row.lat === "number" ? row.lat : null),
+      typeof row.original_lng === "number" ? row.original_lng : (typeof row.lng === "number" ? row.lng : null),
       shareExact
     );
     const id = String(row.id);
@@ -150,7 +180,14 @@ export class SupabaseCivicRepository implements CivicRepository {
       city: String(row.city ?? ""),
       lat: coords.lat,
       lng: coords.lng,
-      shareExactLocation: shareExact,
+      shareExactLocation: Boolean(row.share_exact_location),
+      locationSource: (row.location_source as LocationSource) || "manual_text",
+      locationAccuracyMeters:
+        typeof row.location_accuracy_meters === "number" ? row.location_accuracy_meters : null,
+      formattedAddress: row.formatted_address ? String(row.formatted_address) : null,
+      originalLat: origCoords.lat,
+      originalLng: origCoords.lng,
+      originalArea: row.original_area ? String(row.original_area) : String(row.approximate_area),
       matchType: (row.match_type as CivicReport["matchType"]) ?? "original",
       matchConfidence: Number(row.match_confidence ?? 1.0),
       matchSignals: (row.match_signals as CivicReport["matchSignals"]) ?? {},
@@ -625,6 +662,12 @@ export class SupabaseCivicRepository implements CivicRepository {
         lat: input.lat,
         lng: input.lng,
         share_exact_location: input.shareExactLocation,
+        location_source: input.locationSource ?? "manual_text",
+        location_accuracy_meters: input.locationAccuracyMeters ?? null,
+        formatted_address: input.formattedAddress ?? null,
+        original_lat: input.lat,
+        original_lng: input.lng,
+        original_area: input.approximateArea,
         match_type: matchType,
         match_confidence: matchConfidence,
         match_signals: matchSignals,
@@ -635,6 +678,16 @@ export class SupabaseCivicRepository implements CivicRepository {
     if (repErr || !reportRow) {
       throw new Error(repErr?.message ?? "Failed to create report");
     }
+
+    await this.recordAuditLog({
+      issueId: targetIssueId,
+      actorId: input.authorId,
+      action: matchedExistingIssue ? "report_linked" : "report_submitted",
+      newValue: "reported",
+      note: matchedExistingIssue
+        ? `Linked report ${String(reportRow.id).slice(0, 8)} (${matchType.replace(/_/g, " ")}) near ${input.approximateArea}`
+        : `Citizen submitted report ${String(reportRow.id).slice(0, 8)} (${input.category.replace(/_/g, " ")})`,
+    });
 
     if (matchedExistingIssue) {
       await this.admin
@@ -788,7 +841,34 @@ export class SupabaseCivicRepository implements CivicRepository {
     return issues;
   }
 
-  async getIssueDetail(issueId: string, viewerId?: string | null) {
+  private async recordAuditLog(params: {
+    issueId: string;
+    actorId: string | null;
+    action: string;
+    previousValue?: string | null;
+    newValue?: string | null;
+    note?: string;
+  }): Promise<void> {
+    const actor = params.actorId ? await this.getProfileById(params.actorId) : null;
+    await this.admin.from("issue_audit_logs").insert({
+      issue_id: params.issueId,
+      actor_id: params.actorId,
+      actor_name: actor?.displayName ?? "System",
+      actor_role: actor?.role ?? "citizen",
+      action: params.action,
+      previous_value: params.previousValue ?? null,
+      new_value: params.newValue ?? null,
+      note: params.note ?? "",
+    });
+  }
+
+  async getIssueDetail(
+    issueId: string,
+    viewerId?: string | null,
+    options?: { includeInternal?: boolean; includeExactCoords?: boolean }
+  ) {
+    const includeInternal = Boolean(options?.includeInternal);
+    const includeExactCoords = Boolean(options?.includeExactCoords);
     const viewerState = await this.getViewerState(viewerId);
     const { data: issueRow } = await this.admin
       .from("civic_issues")
@@ -797,23 +877,49 @@ export class SupabaseCivicRepository implements CivicRepository {
       .maybeSingle();
     if (!issueRow) return null;
 
-    const [{ data: reportRows }, { data: updateRows }] = await Promise.all([
-      this.admin
-        .from("reports")
-        .select("*, profiles(id, display_name, avatar_url, home_city, role)")
-        .eq("issue_id", issueId)
-        .eq("is_hidden", false)
-        .order("created_at", { ascending: true }),
-      this.admin
-        .from("issue_updates")
-        .select("*, profiles(id, display_name, avatar_url, home_city, role)")
-        .eq("issue_id", issueId)
-        .order("created_at", { ascending: false }),
+    let reportQ = this.admin
+      .from("reports")
+      .select("*, profiles(id, display_name, avatar_url, home_city, role)")
+      .eq("issue_id", issueId)
+      .order("created_at", { ascending: true });
+    if (!includeInternal) reportQ = reportQ.eq("is_hidden", false);
+
+    let updateQ = this.admin
+      .from("issue_updates")
+      .select("*, profiles(id, display_name, avatar_url, home_city, role)")
+      .eq("issue_id", issueId)
+      .order("created_at", { ascending: false });
+    if (!includeInternal) updateQ = updateQ.eq("is_internal", false);
+
+    let auditQ = this.admin
+      .from("issue_audit_logs")
+      .select("*")
+      .eq("issue_id", issueId)
+      .order("created_at", { ascending: false });
+    if (!includeInternal) auditQ = auditQ.neq("action", "internal_note");
+
+    const [{ data: reportRows }, { data: updateRows }, { data: auditRows }] = await Promise.all([
+      reportQ,
+      updateQ,
+      auditQ,
     ]);
 
+    const assigneeMap = new Map<string, string>();
+    if (issueRow.assigned_to) {
+      const p = await this.getProfileById(String(issueRow.assigned_to));
+      if (p) assigneeMap.set(p.id, p.displayName);
+    }
+
     return {
-      issue: this.mapIssue(issueRow, viewerState.followingIssues),
-      reports: (reportRows ?? []).map((r) => this.mapReport(r, viewerState)),
+      issue: this.mapIssue(
+        issueRow,
+        viewerState.followingIssues,
+        null,
+        null,
+        includeExactCoords,
+        assigneeMap
+      ),
+      reports: (reportRows ?? []).map((r) => this.mapReport(r, viewerState, includeExactCoords)),
       updates: (updateRows ?? []).map((u) => {
         const p = (u.profiles as Record<string, unknown> | undefined) ?? {};
         return {
@@ -833,9 +939,22 @@ export class SupabaseCivicRepository implements CivicRepository {
           mediaType: (u.media_type as "image" | "video" | null) ?? null,
           previousStatus: (u.previous_status as IssueStatus | null) ?? null,
           newStatus: (u.new_status as IssueStatus | null) ?? null,
+          isInternal: Boolean(u.is_internal),
           createdAt: String(u.created_at),
         };
       }),
+      auditLogs: (auditRows ?? []).map((a) => ({
+        id: String(a.id),
+        issueId: String(a.issue_id),
+        actorId: a.actor_id ? String(a.actor_id) : null,
+        actorName: String(a.actor_name ?? "System"),
+        actorRole: (a.actor_role as UserRole) ?? "citizen",
+        action: String(a.action),
+        previousValue: a.previous_value ? String(a.previous_value) : null,
+        newValue: a.new_value ? String(a.new_value) : null,
+        note: String(a.note ?? ""),
+        createdAt: String(a.created_at),
+      })),
     };
   }
 
@@ -848,6 +967,7 @@ export class SupabaseCivicRepository implements CivicRepository {
     mediaType?: "image" | "video" | null;
     newStatus?: IssueStatus | null;
     verifiedAuthorityNote?: string | null;
+    isInternal?: boolean;
   }): Promise<IssueUpdateItem> {
     const { data: issueRow } = await this.admin
       .from("civic_issues")
@@ -857,7 +977,8 @@ export class SupabaseCivicRepository implements CivicRepository {
     if (!issueRow) throw new Error("Issue not found");
 
     const prevStatus = issueRow.status as IssueStatus;
-    const nextStatus = input.newStatus ?? null;
+    const isInternal = Boolean(input.isInternal);
+    const nextStatus = isInternal ? null : (input.newStatus ?? null);
     const now = new Date().toISOString();
 
     const { data: uRow, error } = await this.admin
@@ -871,6 +992,7 @@ export class SupabaseCivicRepository implements CivicRepository {
         media_type: input.mediaType ?? null,
         previous_status: nextStatus ? prevStatus : null,
         new_status: nextStatus,
+        is_internal: isInternal,
       })
       .select("*, profiles(id, display_name, avatar_url, home_city, role)")
       .single();
@@ -885,32 +1007,52 @@ export class SupabaseCivicRepository implements CivicRepository {
           ...(input.verifiedAuthorityNote !== undefined
             ? { verified_authority_note: input.verifiedAuthorityNote }
             : {}),
+          ...(nextStatus === "resolved" || nextStatus === "verification_pending"
+            ? { resolved_by: input.authorId, resolved_at: now }
+            : {}),
           last_activity_at: now,
         })
         .eq("id", input.issueId);
-    } else {
+    } else if (!isInternal) {
       await this.admin.from("civic_issues").update({ last_activity_at: now }).eq("id", input.issueId);
     }
 
-    const updatedIssue = await this.recomputeIssueStats(input.issueId);
-    const { data: followers } = await this.admin
-      .from("issue_followers")
-      .select("user_id")
-      .eq("issue_id", input.issueId);
+    await this.recordAuditLog({
+      issueId: input.issueId,
+      actorId: input.authorId,
+      action: isInternal
+        ? "internal_note"
+        : nextStatus
+        ? "status_change"
+        : input.updateType === "resolution_evidence"
+        ? "resolution_evidence"
+        : "public_update",
+      previousValue: nextStatus ? prevStatus : null,
+      newValue: nextStatus ?? null,
+      note: input.content.slice(0, 200),
+    });
 
-    const notifs = (followers ?? [])
-      .filter((f) => String(f.user_id) !== input.authorId)
-      .map((f) => ({
-        user_id: String(f.user_id),
-        actor_id: input.authorId,
-        type: nextStatus ? "status_change" : "community_update",
-        title: nextStatus
-          ? `Issue status changed to ${nextStatus.replace(/_/g, " ")}`
-          : `New update on ${String(issueRow.title)}`,
-        body: input.content.slice(0, 140),
-        link_url: `/issues/${input.issueId}`,
-      }));
-    if (notifs.length > 0) await this.admin.from("notifications").insert(notifs);
+    const updatedIssue = await this.recomputeIssueStats(input.issueId);
+    if (!isInternal) {
+      const { data: followers } = await this.admin
+        .from("issue_followers")
+        .select("user_id")
+        .eq("issue_id", input.issueId);
+
+      const notifs = (followers ?? [])
+        .filter((f) => String(f.user_id) !== input.authorId)
+        .map((f) => ({
+          user_id: String(f.user_id),
+          actor_id: input.authorId,
+          type: nextStatus ? "status_change" : "community_update",
+          title: nextStatus
+            ? `Issue status changed to ${nextStatus.replace(/_/g, " ")}`
+            : `New update on ${String(issueRow.title)}`,
+          body: input.content.slice(0, 140),
+          link_url: `/issues/${input.issueId}`,
+        }));
+      if (notifs.length > 0) await this.admin.from("notifications").insert(notifs);
+    }
 
     const p = (uRow.profiles as Record<string, unknown> | undefined) ?? {};
     const item: IssueUpdateItem = {
@@ -930,14 +1072,17 @@ export class SupabaseCivicRepository implements CivicRepository {
       mediaType: (uRow.media_type as "image" | "video" | null) ?? null,
       previousStatus: (uRow.previous_status as IssueStatus | null) ?? null,
       newStatus: (uRow.new_status as IssueStatus | null) ?? null,
+      isInternal: Boolean(uRow.is_internal),
       createdAt: String(uRow.created_at),
     };
 
-    publishRealtimeEvent({
-      type: "update:created",
-      issueId: input.issueId,
-      payload: { update: item, issue: updatedIssue },
-    });
+    if (!isInternal) {
+      publishRealtimeEvent({
+        type: "update:created",
+        issueId: input.issueId,
+        payload: { update: item, issue: updatedIssue },
+      });
+    }
 
     return item;
   }
@@ -1095,6 +1240,326 @@ export class SupabaseCivicRepository implements CivicRepository {
       });
     }
     return this.recomputeIssueStats(issueId);
+  }
+
+  async listDepartments(): Promise<CivicDepartment[]> {
+    const { data } = await this.admin
+      .from("departments")
+      .select("*")
+      .order("name", { ascending: true });
+    return (data ?? []).map((d) => ({
+      id: String(d.id),
+      name: String(d.name),
+      code: String(d.code),
+      description: String(d.description ?? ""),
+      isDemo: Boolean(d.is_demo),
+      createdAt: String(d.created_at),
+    }));
+  }
+
+  async upsertDepartment(input: {
+    id?: string;
+    name: string;
+    code: string;
+    description?: string;
+    isDemo?: boolean;
+  }): Promise<CivicDepartment> {
+    const cleanCode = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "_");
+    const payload = {
+      ...(input.id ? { id: input.id } : {}),
+      name: input.name.trim(),
+      code: cleanCode,
+      description: input.description?.trim() ?? "",
+      is_demo: Boolean(input.isDemo),
+    };
+    const { data, error } = await this.admin
+      .from("departments")
+      .upsert(payload, { onConflict: "code" })
+      .select()
+      .single();
+    if (error || !data) throw new Error(error?.message ?? "Failed to save department");
+    return {
+      id: String(data.id),
+      name: String(data.name),
+      code: String(data.code),
+      description: String(data.description ?? ""),
+      isDemo: Boolean(data.is_demo),
+      createdAt: String(data.created_at),
+    };
+  }
+
+  async listAuthorityIssues(filters?: {
+    search?: string;
+    category?: CivicCategory | "all";
+    status?: IssueStatus | "all";
+    priority?: PriorityLevel | "all";
+    departmentId?: string | "all";
+    area?: string;
+    dateFrom?: string;
+  }): Promise<CivicIssue[]> {
+    const [{ data: issueRows }, { data: profileRows }] = await Promise.all([
+      this.admin.from("civic_issues").select("*").order("last_activity_at", { ascending: false }),
+      this.admin.from("profiles").select("id, display_name"),
+    ]);
+    const assigneeMap = new Map<string, string>();
+    for (const p of profileRows ?? []) {
+      assigneeMap.set(String(p.id), String(p.display_name));
+    }
+    const all = (issueRows ?? []).map((r) =>
+      this.mapIssue(r, undefined, null, null, true, assigneeMap)
+    );
+    return filterAuthorityIssuesList(all, filters);
+  }
+
+  async getAuthorityOverview(): Promise<AuthorityOverviewSummary> {
+    const [issues, { count }, departments, profiles, { data: auditRows }] = await Promise.all([
+      this.listAuthorityIssues(),
+      this.admin.from("reports").select("id", { count: "exact", head: true }),
+      this.listDepartments(),
+      this.listProfiles(),
+      this.admin
+        .from("issue_audit_logs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(25),
+    ]);
+    const officers = profiles.filter(
+      (p) => !p.isSuspended && (p.role === "authority" || p.role === "moderator" || p.role === "admin")
+    );
+    const recentAuditLogs: IssueAuditLogItem[] = (auditRows ?? []).map((a) => ({
+      id: String(a.id),
+      issueId: String(a.issue_id),
+      actorId: a.actor_id ? String(a.actor_id) : null,
+      actorName: String(a.actor_name ?? "System"),
+      actorRole: (a.actor_role as UserRole) ?? "citizen",
+      action: String(a.action),
+      previousValue: a.previous_value ? String(a.previous_value) : null,
+      newValue: a.new_value ? String(a.new_value) : null,
+      note: String(a.note ?? ""),
+      createdAt: String(a.created_at),
+    }));
+    return buildAuthorityOverviewSummary({
+      issues,
+      totalReports: count ?? 0,
+      departments,
+      officers,
+      recentAuditLogs,
+    });
+  }
+
+  async updateAuthorityIssueCase(
+    issueId: string,
+    actorId: string,
+    patch: AuthorityCasePatch
+  ): Promise<CivicIssue | null> {
+    const { data: existing } = await this.admin
+      .from("civic_issues")
+      .select("*")
+      .eq("id", issueId)
+      .maybeSingle();
+    if (!existing) return null;
+
+    if (patch.status === "rejected" && !patch.rejectionReason?.trim()) {
+      throw new Error("Rejection reason is required when rejecting an issue.");
+    }
+    if (patch.status === "duplicate" && !patch.duplicateOfIssueId) {
+      throw new Error("Primary issue ID is required when marking an issue as duplicate.");
+    }
+
+    const now = new Date().toISOString();
+    const prevStatus = existing.status as IssueStatus;
+    const prevPriority = (existing.priority_level as PriorityLevel) ?? "medium";
+    const prevDept = existing.department_name ? String(existing.department_name) : null;
+    const prevAssigned = existing.assigned_to ? String(existing.assigned_to) : null;
+
+    let resolvedDeptName = patch.departmentName !== undefined ? patch.departmentName : prevDept;
+    if (patch.departmentId) {
+      const { data: d } = await this.admin
+        .from("departments")
+        .select("name")
+        .eq("id", patch.departmentId)
+        .maybeSingle();
+      if (d?.name) resolvedDeptName = String(d.name);
+    } else if (patch.departmentId === null) {
+      resolvedDeptName = null;
+    }
+
+    const nextStatus = patch.status ?? prevStatus;
+    const nextPriority = patch.priorityLevel ?? prevPriority;
+    const nextAssigned = patch.assignedTo !== undefined ? patch.assignedTo : prevAssigned;
+    const isResolution = nextStatus === "resolved" || nextStatus === "verification_pending";
+
+    await this.admin
+      .from("civic_issues")
+      .update({
+        status: nextStatus,
+        ...(patch.category ? { category: patch.category } : {}),
+        priority_level: nextPriority,
+        ...(patch.departmentId !== undefined ? { department_id: patch.departmentId } : {}),
+        department_name: resolvedDeptName,
+        ...(patch.assignedTo !== undefined ? { assigned_to: nextAssigned } : {}),
+        ...(patch.expectedCompletionDate !== undefined
+          ? { expected_completion_date: patch.expectedCompletionDate }
+          : {}),
+        ...(patch.rejectionReason !== undefined ? { rejection_reason: patch.rejectionReason } : {}),
+        ...(patch.duplicateOfIssueId !== undefined
+          ? { duplicate_of_issue_id: patch.duplicateOfIssueId }
+          : {}),
+        ...(patch.resolutionSummary !== undefined
+          ? { resolution_summary: patch.resolutionSummary }
+          : {}),
+        ...(patch.verifiedAuthorityNote !== undefined
+          ? { verified_authority_note: patch.verifiedAuthorityNote }
+          : {}),
+        ...(isResolution && !existing.resolved_by ? { resolved_by: actorId, resolved_at: now } : {}),
+        last_activity_at: now,
+        updated_at: now,
+      })
+      .eq("id", issueId);
+
+    if (patch.priorityLevel && patch.priorityLevel !== prevPriority) {
+      await this.recordAuditLog({
+        issueId,
+        actorId,
+        action: "priority_change",
+        previousValue: prevPriority,
+        newValue: patch.priorityLevel,
+        note: `Priority changed from ${prevPriority} to ${patch.priorityLevel}.`,
+      });
+    }
+    if (patch.departmentId !== undefined || patch.departmentName !== undefined || patch.assignedTo !== undefined) {
+      await this.recordAuditLog({
+        issueId,
+        actorId,
+        action: "assignment_change",
+        previousValue: prevDept ?? prevAssigned ?? "Unassigned",
+        newValue: resolvedDeptName ?? nextAssigned ?? "Unassigned",
+        note: `Assigned to ${resolvedDeptName ?? "Unassigned"}${nextAssigned ? ` (officer ${nextAssigned.slice(0, 8)})` : ""}.`,
+      });
+    }
+    if (patch.status && patch.status !== prevStatus) {
+      const statusMsg =
+        patch.publicUpdate?.trim() ||
+        patch.resolutionSummary?.trim() ||
+        patch.rejectionReason?.trim() ||
+        `Official case status updated from ${prevStatus.replace(/_/g, " ")} to ${patch.status.replace(/_/g, " ")}.`;
+      await this.admin.from("issue_updates").insert({
+        issue_id: issueId,
+        author_id: actorId,
+        update_type: "status_change",
+        content: statusMsg,
+        previous_status: prevStatus,
+        new_status: patch.status,
+        is_internal: false,
+      });
+      await this.recordAuditLog({
+        issueId,
+        actorId,
+        action: "status_change",
+        previousValue: prevStatus,
+        newValue: patch.status,
+        note: statusMsg,
+      });
+
+      const { data: followers } = await this.admin
+        .from("issue_followers")
+        .select("user_id")
+        .eq("issue_id", issueId);
+      const notifRows = (followers ?? []).map((f) => ({
+        user_id: String(f.user_id),
+        actor_id: actorId,
+        type: "status_change",
+        title: `Issue status changed to ${patch.status!.replace(/_/g, " ")}`,
+        body: statusMsg.slice(0, 140),
+        link_url: `/issues/${issueId}`,
+      }));
+      if (notifRows.length > 0) await this.admin.from("notifications").insert(notifRows);
+    } else if (patch.publicUpdate?.trim()) {
+      await this.addIssueUpdate({
+        issueId,
+        authorId: actorId,
+        updateType: "community_update",
+        content: patch.publicUpdate.trim(),
+        verifiedAuthorityNote: patch.verifiedAuthorityNote ?? null,
+        isInternal: false,
+      });
+    }
+
+    if (patch.internalNote?.trim()) {
+      await this.addIssueUpdate({
+        issueId,
+        authorId: actorId,
+        updateType: "moderator_note",
+        content: patch.internalNote.trim(),
+        isInternal: true,
+      });
+    }
+
+    const updated = (await this.recomputeIssueStats(issueId))!;
+    publishRealtimeEvent({
+      type: "issue:updated",
+      issueId,
+      payload: { issue: updated },
+    });
+    return updated;
+  }
+
+  async verifyIssueResolution(
+    issueId: string,
+    actorId: string,
+    action: "confirm_fixed" | "reopen",
+    reason?: string
+  ): Promise<CivicIssue | null> {
+    const { data: existing } = await this.admin
+      .from("civic_issues")
+      .select("status")
+      .eq("id", issueId)
+      .maybeSingle();
+    if (!existing) return null;
+
+    const prevStatus = existing.status as IssueStatus;
+    if (prevStatus !== "verification_pending" && prevStatus !== "resolved") {
+      throw new Error("Resolution verification is only available for resolved or pending-verification issues.");
+    }
+
+    const nextStatus: IssueStatus = action === "confirm_fixed" ? "resolved" : "reopened";
+    const now = new Date().toISOString();
+    const msg =
+      action === "confirm_fixed"
+        ? reason?.trim() || "Reporting citizen confirmed this issue is resolved."
+        : reason?.trim() || "Citizen reported that the issue still persists and reopened the case.";
+
+    await this.admin
+      .from("civic_issues")
+      .update({ status: nextStatus, last_activity_at: now, updated_at: now })
+      .eq("id", issueId);
+
+    await this.admin.from("issue_updates").insert({
+      issue_id: issueId,
+      author_id: actorId,
+      update_type: "status_change",
+      content: msg,
+      previous_status: prevStatus,
+      new_status: nextStatus,
+      is_internal: false,
+    });
+
+    await this.recordAuditLog({
+      issueId,
+      actorId,
+      action: action === "confirm_fixed" ? "citizen_confirmed_fix" : "citizen_reopened",
+      previousValue: prevStatus,
+      newValue: nextStatus,
+      note: msg,
+    });
+
+    const updated = (await this.recomputeIssueStats(issueId))!;
+    publishRealtimeEvent({
+      type: "issue:updated",
+      issueId,
+      payload: { issue: updated },
+    });
+    return updated;
   }
 
   async toggleReportLike(reportId: string, userId: string): Promise<{ liked: boolean; likeCount: number }> {
@@ -1487,6 +1952,7 @@ export class SupabaseCivicRepository implements CivicRepository {
       .select(
         "*, profiles(id, display_name, avatar_url, home_city, role), civic_issues(title, status)"
       )
+      .eq("is_internal", false)
       .order("created_at", { ascending: false })
       .limit(limit);
 
@@ -1512,6 +1978,7 @@ export class SupabaseCivicRepository implements CivicRepository {
         mediaType: (u.media_type as "image" | "video" | null) ?? null,
         previousStatus: (u.previous_status as IssueStatus | null) ?? null,
         newStatus: (u.new_status as IssueStatus | null) ?? null,
+        isInternal: Boolean(u.is_internal),
         createdAt: String(u.created_at),
       };
     });

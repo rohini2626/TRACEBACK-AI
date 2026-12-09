@@ -25,6 +25,8 @@ export interface InteractiveCivicMapProps {
   pinPosition?: { lat: number; lng: number } | null;
   onPinChange?: (coords: { lat: number; lng: number }) => void;
   markers?: MapIssueMarker[];
+  clusterMarkers?: boolean;
+  onMarkerSelect?: (issueId: string) => void;
   radiusKm?: number | null;
   heightClass?: string;
 }
@@ -45,6 +47,15 @@ function createPinSvgIcon(colorHex: string, label?: string): L.DivIcon {
     iconSize: [28, 28],
     iconAnchor: [14, 27],
     popupAnchor: [0, -24],
+  });
+}
+
+function createClusterIcon(count: number): L.DivIcon {
+  return L.divIcon({
+    className: "traceback-cluster-pin",
+    html: `<div style="width:36px;height:36px;border-radius:999px;background:#0F52BA;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 2px 8px rgba(15,23,42,0.35);">${count}</div>`,
+    iconSize: [36, 36],
+    iconAnchor: [18, 18],
   });
 }
 
@@ -72,6 +83,8 @@ export default function InteractiveCivicMapClient({
   pinPosition = null,
   onPinChange,
   markers = [],
+  clusterMarkers = false,
+  onMarkerSelect,
   radiusKm = null,
   heightClass = "h-72 sm:h-80",
 }: InteractiveCivicMapProps) {
@@ -83,6 +96,9 @@ export default function InteractiveCivicMapClient({
   const issueLayerRef = useRef<L.LayerGroup | null>(null);
   const onPinChangeRef = useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
+  const onMarkerSelectRef = useRef(onMarkerSelect);
+  onMarkerSelectRef.current = onMarkerSelect;
+  const [mapZoom, setMapZoom] = React.useState(zoom);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -108,6 +124,9 @@ export default function InteractiveCivicMapClient({
         });
       });
     }
+    map.on("zoomend", () => {
+      setMapZoom(map.getZoom());
+    });
 
     mapRef.current = map;
 
@@ -135,9 +154,15 @@ export default function InteractiveCivicMapClient({
     if (!map) return;
 
     if (editablePin) {
-      const target = pinPosition ?? center;
+      if (!pinPosition) {
+        if (pinMarkerRef.current) {
+          pinMarkerRef.current.remove();
+          pinMarkerRef.current = null;
+        }
+        return;
+      }
       if (!pinMarkerRef.current) {
-        const marker = L.marker([target.lat, target.lng], {
+        const marker = L.marker([pinPosition.lat, pinPosition.lng], {
           draggable: true,
           icon: createPinSvgIcon("#0F52BA"),
         }).addTo(map);
@@ -150,7 +175,7 @@ export default function InteractiveCivicMapClient({
         });
         pinMarkerRef.current = marker;
       } else {
-        pinMarkerRef.current.setLatLng([target.lat, target.lng]);
+        pinMarkerRef.current.setLatLng([pinPosition.lat, pinPosition.lng]);
       }
     } else {
       if (!refMarkerRef.current) {
@@ -183,18 +208,21 @@ export default function InteractiveCivicMapClient({
     }
   }, [editablePin, pinPosition, center, radiusKm]);
 
-  // Render civic issue markers
+  // Render civic issue markers (with optional zoom-aware clustering)
   useEffect(() => {
     const layer = issueLayerRef.current;
-    if (!layer) return;
+    const map = mapRef.current;
+    if (!layer || !map) return;
     layer.clearLayers();
 
-    for (const item of markers) {
+    const renderSingleMarker = (item: MapIssueMarker) => {
       const color =
         item.status === "resolved"
           ? "#059669"
-          : item.status === "in_progress"
+          : item.status === "in_progress" || item.status === "assigned"
           ? "#4F46E5"
+          : item.status === "rejected"
+          ? "#DC2626"
           : "#D97706";
       const badge =
         item.uniqueReporterCount && item.uniqueReporterCount > 1
@@ -222,13 +250,49 @@ export default function InteractiveCivicMapClient({
         </div>
       `;
 
-      L.marker([item.lat, item.lng], {
+      const m = L.marker([item.lat, item.lng], {
         icon: createPinSvgIcon(color, badge),
-      })
-        .bindPopup(popupHtml)
-        .addTo(layer);
+      }).bindPopup(popupHtml);
+      if (onMarkerSelectRef.current) {
+        m.on("click", () => onMarkerSelectRef.current?.(item.issueId));
+      }
+      m.addTo(layer);
+    };
+
+    if (!clusterMarkers || markers.length <= 1 || mapZoom >= 16) {
+      for (const item of markers) renderSingleMarker(item);
+      return;
     }
-  }, [markers]);
+
+    const gridDeg = 180 / Math.pow(2, Math.max(1, mapZoom) + 1);
+    const buckets = new Map<string, MapIssueMarker[]>();
+    for (const item of markers) {
+      const gx = Math.floor(item.lat / gridDeg);
+      const gy = Math.floor(item.lng / gridDeg);
+      const key = `${gx}:${gy}`;
+      const arr = buckets.get(key) ?? [];
+      arr.push(item);
+      buckets.set(key, arr);
+    }
+
+    for (const group of buckets.values()) {
+      if (group.length === 1) {
+        renderSingleMarker(group[0]);
+      } else {
+        const avgLat = group.reduce((s, g) => s + g.lat, 0) / group.length;
+        const avgLng = group.reduce((s, g) => s + g.lng, 0) / group.length;
+        const clusterMarker = L.marker([avgLat, avgLng], {
+          icon: createClusterIcon(group.length),
+        }).bindPopup(
+          `<div style="font-family:system-ui,sans-serif;font-size:12px;"><strong>${group.length} civic issues</strong> in this cluster. Click or zoom in to inspect.</div>`
+        );
+        clusterMarker.on("click", () => {
+          map.setView([avgLat, avgLng], Math.min(18, map.getZoom() + 2), { animate: true });
+        });
+        clusterMarker.addTo(layer);
+      }
+    }
+  }, [markers, clusterMarkers, mapZoom]);
 
   return (
     <div

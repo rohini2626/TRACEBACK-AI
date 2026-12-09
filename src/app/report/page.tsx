@@ -22,6 +22,7 @@ import {
   type AIAnalysisResult,
   type CivicCategory,
   type DuplicateCandidate,
+  type LocationSource,
   type SeverityLevel,
 } from "@/types/civic";
 import { useApp } from "@/components/AppProvider";
@@ -56,6 +57,9 @@ export default function CreateReportPage() {
   const [city, setCity] = useState("");
   const [lat, setLat] = useState<number | null>(null);
   const [lng, setLng] = useState<number | null>(null);
+  const [locationSource, setLocationSource] = useState<LocationSource>("manual_text");
+  const [locationAccuracyMeters, setLocationAccuracyMeters] = useState<number | null>(null);
+  const [formattedAddress, setFormattedAddress] = useState<string | null>(null);
   const [shareExactLocation, setShareExactLocation] = useState(false);
 
   const [promptOpen, setPromptOpen] = useState(false);
@@ -76,9 +80,12 @@ export default function CreateReportPage() {
     if (saved.lat !== null && saved.lng !== null && lat === null) {
       setLat(saved.lat);
       setLng(saved.lng);
+      setLocationSource(saved.choice === "granted" ? "gps" : "address_search");
+      if (saved.displayName) setFormattedAddress(saved.displayName);
     } else if (user.preferredLat !== null && user.preferredLng !== null && lat === null) {
       setLat(user.preferredLat);
       setLng(user.preferredLng);
+      setLocationSource("profile_default");
     }
 
     if (!approximateArea) {
@@ -162,16 +169,21 @@ export default function CreateReportPage() {
     nextLat: number,
     nextLng: number,
     sourceLabel: string,
-    permissionChoice?: "granted" | "not_now"
+    permissionChoice?: "granted" | "not_now",
+    sourceType: LocationSource = "manual_pin",
+    accuracyMeters: number | null = null
   ) => {
     setLat(nextLat);
     setLng(nextLng);
+    setLocationSource(sourceType);
+    setLocationAccuracyMeters(accuracyMeters);
     setLocatingReverse(true);
-    setGeoStatus(`${sourceLabel} (${nextLat.toFixed(3)}, ${nextLng.toFixed(3)}) — resolving area...`);
+    const accuracyNote = accuracyMeters ? ` (accuracy ±${accuracyMeters}m)` : "";
+    setGeoStatus(`${sourceLabel}${accuracyNote} (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)}) — resolving address...`);
 
     let nextArea = approximateArea;
     let nextCity = city;
-    let displayName = `${nextLat.toFixed(3)}, ${nextLng.toFixed(3)}`;
+    let displayName = `${nextLat.toFixed(4)}, ${nextLng.toFixed(4)}`;
 
     try {
       const res = await fetch(
@@ -184,6 +196,7 @@ export default function CreateReportPage() {
         displayName = data.location.displayName;
         if (nextArea) setApproximateArea(nextArea);
         if (nextCity) setCity(nextCity);
+        setFormattedAddress(displayName);
       }
     } catch {
       // Keep manual text if reverse geocoding unavailable
@@ -191,7 +204,7 @@ export default function CreateReportPage() {
       setLocatingReverse(false);
     }
 
-    setGeoStatus(`${sourceLabel}. Adjust the map pin or address fields anytime.`);
+    setGeoStatus(`${sourceLabel}${accuracyNote}. Adjust the map pin or address fields anytime.`);
     const prev = loadSavedLocationState();
     saveLocationState({
       choice: permissionChoice ?? prev.choice,
@@ -208,9 +221,20 @@ export default function CreateReportPage() {
     }
   };
 
-  const handlePermissionAllowed = (coords: { lat: number; lng: number }) => {
+  const handlePermissionAllowed = (coords: {
+    lat: number;
+    lng: number;
+    accuracyMeters?: number | null;
+  }) => {
     setPromptOpen(false);
-    applyCoordinatesFromPinOrGps(coords.lat, coords.lng, "Current location suggested", "granted");
+    applyCoordinatesFromPinOrGps(
+      coords.lat,
+      coords.lng,
+      "GPS location captured",
+      "granted",
+      "gps",
+      coords.accuracyMeters ?? null
+    );
   };
 
   const handlePermissionDeniedOrUnavailable = (
@@ -218,6 +242,8 @@ export default function CreateReportPage() {
     message: string
   ) => {
     setPromptOpen(false);
+    setLocationSource("manual_text");
+    setLocationAccuracyMeters(null);
     setGeoStatus(message);
     saveLocationState({
       ...loadSavedLocationState(),
@@ -239,6 +265,9 @@ export default function CreateReportPage() {
   const handleSelectAddress = (suggestion: LocationSuggestion) => {
     setLat(suggestion.lat);
     setLng(suggestion.lng);
+    setLocationSource("address_search");
+    setLocationAccuracyMeters(null);
+    setFormattedAddress(suggestion.displayName);
     setApproximateArea(suggestion.neighbourhood);
     if (suggestion.city) setCity(suggestion.city);
     setGeoStatus(`Pin placed at ${suggestion.neighbourhood}${suggestion.city ? `, ${suggestion.city}` : ""}.`);
@@ -294,6 +323,11 @@ export default function CreateReportPage() {
       if (lat !== null) fd.append("lat", String(lat));
       if (lng !== null) fd.append("lng", String(lng));
       fd.append("shareExactLocation", String(shareExactLocation));
+      fd.append("locationSource", locationSource);
+      if (locationAccuracyMeters !== null) {
+        fd.append("locationAccuracyMeters", String(locationAccuracyMeters));
+      }
+      if (formattedAddress) fd.append("formattedAddress", formattedAddress);
       fd.append("linkAction", linkAction);
       if (linkedIssueId && linkAction === "connect") {
         fd.append("linkedIssueId", linkedIssueId);
@@ -704,17 +738,26 @@ export default function CreateReportPage() {
               </span>
               <span className="text-[11px] text-slate-500">
                 {lat !== null && lng !== null
-                  ? `Pin placed (${lat.toFixed(3)}, ${lng.toFixed(3)})`
-                  : "Click map or drag pin to place"}
+                  ? `${locationSource.replace(/_/g, " ")} (${lat.toFixed(4)}, ${lng.toFixed(4)})${
+                      locationAccuracyMeters ? ` ±${locationAccuracyMeters}m` : ""
+                    }`
+                  : "Click map or search address to place pin"}
               </span>
             </div>
             <InteractiveCivicMap
               center={mapCenter}
               zoom={lat !== null ? 15 : 12}
               editablePin
-              pinPosition={lat !== null && lng !== null ? { lat, lng } : mapCenter}
+              pinPosition={lat !== null && lng !== null ? { lat, lng } : null}
               onPinChange={(pos) =>
-                applyCoordinatesFromPinOrGps(pos.lat, pos.lng, "Map pin updated")
+                applyCoordinatesFromPinOrGps(
+                  pos.lat,
+                  pos.lng,
+                  "Map pin updated",
+                  undefined,
+                  "manual_pin",
+                  null
+                )
               }
               heightClass="h-64 sm:h-72"
             />

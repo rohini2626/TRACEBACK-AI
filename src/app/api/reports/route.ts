@@ -98,6 +98,7 @@ export async function POST(req: Request) {
 
     const latRaw = formData.get("lat");
     const lngRaw = formData.get("lng");
+    const accuracyRaw = formData.get("locationAccuracyMeters");
     const payload = {
       caption: String(formData.get("caption") ?? ""),
       category: String(formData.get("category") ?? "other"),
@@ -106,6 +107,12 @@ export async function POST(req: Request) {
       lat: latRaw && String(latRaw) !== "" ? Number(latRaw) : null,
       lng: lngRaw && String(lngRaw) !== "" ? Number(lngRaw) : null,
       shareExactLocation: String(formData.get("shareExactLocation") ?? "false") === "true",
+      locationSource: String(formData.get("locationSource") ?? "manual_text"),
+      locationAccuracyMeters:
+        accuracyRaw && String(accuracyRaw) !== "" ? Number(accuracyRaw) : null,
+      formattedAddress: formData.get("formattedAddress")
+        ? String(formData.get("formattedAddress"))
+        : null,
       linkedIssueId: formData.get("linkedIssueId") ? String(formData.get("linkedIssueId")) : null,
       linkAction: String(formData.get("linkAction") ?? "auto") as "auto" | "connect" | "new_issue",
       title: formData.get("title") ? String(formData.get("title")) : undefined,
@@ -188,6 +195,9 @@ export async function POST(req: Request) {
       lat: parsed.data.lat ?? null,
       lng: parsed.data.lng ?? null,
       shareExactLocation: parsed.data.shareExactLocation,
+      locationSource: parsed.data.locationSource,
+      locationAccuracyMeters: parsed.data.locationAccuracyMeters ?? null,
+      formattedAddress: parsed.data.formattedAddress ?? null,
       linkedIssueId: parsed.data.linkedIssueId ?? null,
       linkAction: parsed.data.linkAction,
       title: parsed.data.title,

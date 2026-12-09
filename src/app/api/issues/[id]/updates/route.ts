@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAuthenticatedUser, AuthError } from "@/lib/auth/session";
+import { requireAuthenticatedUser, isAuthorityRole, AuthError } from "@/lib/auth/session";
 import { getRepository } from "@/lib/db";
 import { validateUploadedMedia, containsBasicSpam } from "@/lib/security/validation";
 import { stripMediaLocationMetadata } from "@/lib/security/media-sanitizer";
@@ -27,7 +27,14 @@ export async function POST(
     }
 
     const rawType = String(formData.get("updateType") ?? "community_update");
-    const isMod = user.role === "moderator" || user.role === "admin";
+    const isMod = isAuthorityRole(user.role);
+    const requestedInternal = String(formData.get("isInternal") ?? "false") === "true";
+    if (requestedInternal && !isMod) {
+      return NextResponse.json(
+        { error: "Only authority officers can create internal notes." },
+        { status: 403 }
+      );
+    }
 
     let updateType: "community_update" | "status_change" | "resolution_evidence" | "moderator_note" =
       rawType === "resolution_evidence"
@@ -88,6 +95,7 @@ export async function POST(
       mediaType,
       newStatus,
       verifiedAuthorityNote,
+      isInternal: requestedInternal || updateType === "moderator_note",
     });
 
     return NextResponse.json({ update }, { status: 201 });

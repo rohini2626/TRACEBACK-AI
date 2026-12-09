@@ -6,6 +6,7 @@ import { Loader2, MapPin, ShieldCheck, X } from "lucide-react";
 export interface GeolocationResult {
   lat: number;
   lng: number;
+  accuracyMeters?: number | null;
 }
 
 interface LocationPermissionDialogProps {
@@ -41,6 +42,9 @@ export function LocationPermissionDialog({
         onAllowSuccess({
           lat: Number(pos.coords.latitude.toFixed(5)),
           lng: Number(pos.coords.longitude.toFixed(5)),
+          accuracyMeters: Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : null,
         });
       },
       (err) => {

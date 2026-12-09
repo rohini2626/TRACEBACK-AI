@@ -2,12 +2,16 @@ import type {
   AIAnalysisResult,
   AppNotification,
   CivicCategory,
+  CivicDepartment,
   CivicIssue,
   CivicReport,
   DuplicateCandidate,
+  IssueAuditLogItem,
   IssueStatus,
   IssueUpdateItem,
+  LocationSource,
   ModerationFlag,
+  PriorityLevel,
   ReportComment,
   SeverityLevel,
   UserProfile,
@@ -48,6 +52,9 @@ export interface CreateReportInput {
   lat: number | null;
   lng: number | null;
   shareExactLocation: boolean;
+  locationSource?: LocationSource;
+  locationAccuracyMeters?: number | null;
+  formattedAddress?: string | null;
   linkedIssueId?: string | null;
   linkAction?: "auto" | "connect" | "new_issue";
   title?: string;
@@ -61,6 +68,44 @@ export interface CreateReportResult {
   matchType: CivicReport["matchType"];
   matchConfidence: number;
   suggestions: DuplicateCandidate[];
+}
+
+export interface AuthorityOverviewSummary {
+  totalReports: number;
+  totalIssues: number;
+  newSubmitted: number;
+  underReview: number;
+  approved: number;
+  assigned: number;
+  inProgress: number;
+  verificationPending: number;
+  resolved: number;
+  reopened: number;
+  rejected: number;
+  duplicate: number;
+  byCategory: Array<{ category: CivicCategory; count: number }>;
+  byArea: Array<{ area: string; count: number }>;
+  byDepartment: Array<{ department: string; count: number }>;
+  byPriority: Array<{ priority: PriorityLevel; count: number }>;
+  recentAuditLogs: IssueAuditLogItem[];
+  departments: CivicDepartment[];
+  officers: UserProfile[];
+}
+
+export interface AuthorityCasePatch {
+  status?: IssueStatus;
+  category?: CivicCategory;
+  priorityLevel?: PriorityLevel;
+  departmentId?: string | null;
+  departmentName?: string | null;
+  assignedTo?: string | null;
+  expectedCompletionDate?: string | null;
+  rejectionReason?: string | null;
+  duplicateOfIssueId?: string | null;
+  resolutionSummary?: string | null;
+  verifiedAuthorityNote?: string | null;
+  publicUpdate?: string;
+  internalNote?: string;
 }
 
 export interface AnalyticsSummary {
@@ -157,11 +202,13 @@ export interface CivicRepository {
   }): Promise<CivicIssue[]>;
   getIssueDetail(
     issueId: string,
-    viewerId?: string | null
+    viewerId?: string | null,
+    options?: { includeInternal?: boolean; includeExactCoords?: boolean }
   ): Promise<{
     issue: CivicIssue;
     reports: CivicReport[];
     updates: IssueUpdateItem[];
+    auditLogs: IssueAuditLogItem[];
   } | null>;
   addIssueUpdate(input: {
     issueId: string;
@@ -172,6 +219,7 @@ export interface CivicRepository {
     mediaType?: "image" | "video" | null;
     newStatus?: IssueStatus | null;
     verifiedAuthorityNote?: string | null;
+    isInternal?: boolean;
   }): Promise<IssueUpdateItem>;
   reassignReportIssue(reportId: string, newIssueId: string, moderatorId: string): Promise<void>;
   unlinkReportToNewIssue(
@@ -184,6 +232,37 @@ export interface CivicRepository {
     moderatorId: string,
     patch: { category?: CivicCategory; status?: IssueStatus; note?: string; verifiedAuthorityNote?: string | null }
   ): Promise<CivicIssue | null>;
+
+  // Authority Case Management & Resolution Verification
+  getAuthorityOverview(): Promise<AuthorityOverviewSummary>;
+  listAuthorityIssues(filters?: {
+    search?: string;
+    category?: CivicCategory | "all";
+    status?: IssueStatus | "all";
+    priority?: PriorityLevel | "all";
+    departmentId?: string | "all";
+    area?: string;
+    dateFrom?: string;
+  }): Promise<CivicIssue[]>;
+  updateAuthorityIssueCase(
+    issueId: string,
+    actorId: string,
+    patch: AuthorityCasePatch
+  ): Promise<CivicIssue | null>;
+  verifyIssueResolution(
+    issueId: string,
+    actorId: string,
+    action: "confirm_fixed" | "reopen",
+    reason?: string
+  ): Promise<CivicIssue | null>;
+  listDepartments(): Promise<CivicDepartment[]>;
+  upsertDepartment(input: {
+    id?: string;
+    name: string;
+    code: string;
+    description?: string;
+    isDemo?: boolean;
+  }): Promise<CivicDepartment>;
 
   // Community Engagement
   toggleReportLike(reportId: string, userId: string): Promise<{ liked: boolean; likeCount: number }>;

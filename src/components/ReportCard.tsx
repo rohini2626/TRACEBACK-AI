@@ -72,7 +72,7 @@ export function ReportCard({
   const statusMeta = STATUS_META[issueStatus];
   const uniqueReporters = report.issue?.uniqueReporterCount ?? 1;
   const isOwner = user?.id === report.authorId;
-  const isMod = user?.role === "moderator" || user?.role === "admin";
+  const isMod = user?.role === "authority" || user?.role === "moderator" || user?.role === "admin";
 
   const handleLike = async () => {
     if (!user) {

@@ -4,6 +4,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   AnalyticsSummary,
+  AuthorityCasePatch,
+  AuthorityOverviewSummary,
   CivicRepository,
   CreateReportInput,
   CreateReportResult,
@@ -13,12 +15,16 @@ import type {
   AIAnalysisResult,
   AppNotification,
   CivicCategory,
+  CivicDepartment,
   CivicIssue,
   CivicReport,
   DuplicateCandidate,
+  IssueAuditLogItem,
   IssueStatus,
   IssueUpdateItem,
+  LocationSource,
   ModerationFlag,
+  PriorityLevel,
   PublicAuthor,
   ReportComment,
   UserProfile,
@@ -29,6 +35,10 @@ import { buildAISystemSummary, computeIssuePriority } from "@/lib/ai/vision";
 import { obfuscateCoordinates } from "@/lib/security/privacy";
 import { publishRealtimeEvent } from "@/lib/realtime/bus";
 import { formatApproximateDistance } from "@/lib/location/geocoding";
+import {
+  buildAuthorityOverviewSummary,
+  filterAuthorityIssuesList,
+} from "@/lib/db/authority-metrics";
 
 const DEFAULT_DB_PATH = path.join(process.cwd(), ".traceback-dev", "traceback.db");
 
@@ -247,20 +257,106 @@ export class SqliteCivicRepository implements CivicRepository {
         created_at TEXT NOT NULL,
         PRIMARY KEY (blocker_id, blocked_id)
       );
+
+      CREATE TABLE IF NOT EXISTS departments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        code TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        is_demo INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS issue_audit_logs (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES civic_issues(id) ON DELETE CASCADE,
+        actor_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL DEFAULT 'System',
+        actor_role TEXT NOT NULL DEFAULT 'citizen',
+        action TEXT NOT NULL,
+        previous_value TEXT,
+        new_value TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
     `);
 
-    const cols = this.db.prepare("PRAGMA table_info(profiles)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "email")) {
-      this.db.exec("ALTER TABLE profiles ADD COLUMN email TEXT;");
-      this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_email ON profiles(email) WHERE email IS NOT NULL;");
-    }
+    const ensureCol = (table: string, col: string, ddl: string) => {
+      const existingCols = this.db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all() as Array<{ name: string }>;
+      if (!existingCols.some((c) => c.name === col)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
+      }
+    };
+
+    ensureCol("profiles", "email", "email TEXT");
+    this.db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_email ON profiles(email) WHERE email IS NOT NULL;"
+    );
+
+    ensureCol("civic_issues", "priority_level", "priority_level TEXT NOT NULL DEFAULT 'medium'");
+    ensureCol("civic_issues", "department_id", "department_id TEXT");
+    ensureCol("civic_issues", "department_name", "department_name TEXT");
+    ensureCol("civic_issues", "assigned_to", "assigned_to TEXT");
+    ensureCol("civic_issues", "expected_completion_date", "expected_completion_date TEXT");
+    ensureCol("civic_issues", "rejection_reason", "rejection_reason TEXT");
+    ensureCol("civic_issues", "duplicate_of_issue_id", "duplicate_of_issue_id TEXT");
+    ensureCol("civic_issues", "resolution_summary", "resolution_summary TEXT");
+    ensureCol("civic_issues", "resolved_by", "resolved_by TEXT");
+    ensureCol("civic_issues", "resolved_at", "resolved_at TEXT");
+
+    ensureCol("reports", "location_source", "location_source TEXT NOT NULL DEFAULT 'manual_text'");
+    ensureCol("reports", "location_accuracy_meters", "location_accuracy_meters REAL");
+    ensureCol("reports", "formatted_address", "formatted_address TEXT");
+    ensureCol("reports", "original_lat", "original_lat REAL");
+    ensureCol("reports", "original_lng", "original_lng REAL");
+    ensureCol("reports", "original_area", "original_area TEXT");
+
+    ensureCol("issue_updates", "is_internal", "is_internal INTEGER NOT NULL DEFAULT 0");
+  }
+
+  private recordAuditLog(params: {
+    issueId: string;
+    actorId: string | null;
+    action: string;
+    previousValue?: string | null;
+    newValue?: string | null;
+    note?: string;
+    createdAt?: string;
+  }): void {
+    const actor = params.actorId
+      ? (this.db
+          .prepare("SELECT display_name, role FROM profiles WHERE id = ?")
+          .get(params.actorId) as { display_name?: string; role?: string } | undefined)
+      : undefined;
+    this.db
+      .prepare(
+        `INSERT INTO issue_audit_logs (
+          id, issue_id, actor_id, actor_name, actor_role, action,
+          previous_value, new_value, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        params.issueId,
+        params.actorId,
+        actor?.display_name ?? "System",
+        actor?.role ?? "citizen",
+        params.action,
+        params.previousValue ?? null,
+        params.newValue ?? null,
+        params.note ?? "",
+        params.createdAt ?? new Date().toISOString()
+      );
   }
 
   private rowToIssue(
     row: Record<string, unknown>,
     viewerId?: string | null,
     refLat?: number | null,
-    refLng?: number | null
+    refLng?: number | null,
+    includeExactCoords = false
   ): CivicIssue {
     const issueId = String(row.id);
     let isFollowing = false;
@@ -273,19 +369,29 @@ export class SqliteCivicRepository implements CivicRepository {
 
     const rawLat = typeof row.lat === "number" ? row.lat : null;
     const rawLng = typeof row.lng === "number" ? row.lng : null;
-    const exactShared = Boolean(
-      this.db
-        .prepare(
-          "SELECT 1 FROM reports WHERE issue_id = ? AND share_exact_location = 1 AND is_hidden = 0 LIMIT 1"
-        )
-        .get(issueId)
-    );
+    const exactShared =
+      includeExactCoords ||
+      Boolean(
+        this.db
+          .prepare(
+            "SELECT 1 FROM reports WHERE issue_id = ? AND share_exact_location = 1 AND is_hidden = 0 LIMIT 1"
+          )
+          .get(issueId)
+      );
     const coords = obfuscateCoordinates(rawLat, rawLng, exactShared);
 
     let distanceKm: number | null = null;
     if (refLat !== undefined && refLat !== null && refLng !== undefined && refLng !== null) {
       const rawDist = haversineDistanceKm(refLat, refLng, rawLat, rawLng);
       distanceKm = rawDist !== null ? Number(rawDist.toFixed(1)) : null;
+    }
+
+    let assignedToName: string | null = null;
+    if (row.assigned_to) {
+      const assignee = this.db
+        .prepare("SELECT display_name FROM profiles WHERE id = ?")
+        .get(String(row.assigned_to)) as { display_name?: string } | undefined;
+      assignedToName = assignee?.display_name ?? null;
     }
 
     return {
@@ -314,6 +420,17 @@ export class SqliteCivicRepository implements CivicRepository {
       coverMediaUrl: row.cover_media_url ? String(row.cover_media_url) : null,
       createdBy: String(row.created_by),
       verifiedAuthorityNote: row.verified_authority_note ? String(row.verified_authority_note) : null,
+      priorityLevel: (row.priority_level as PriorityLevel) || "medium",
+      departmentId: row.department_id ? String(row.department_id) : null,
+      departmentName: row.department_name ? String(row.department_name) : null,
+      assignedTo: row.assigned_to ? String(row.assigned_to) : null,
+      assignedToName,
+      expectedCompletionDate: row.expected_completion_date ? String(row.expected_completion_date) : null,
+      rejectionReason: row.rejection_reason ? String(row.rejection_reason) : null,
+      duplicateOfIssueId: row.duplicate_of_issue_id ? String(row.duplicate_of_issue_id) : null,
+      resolutionSummary: row.resolution_summary ? String(row.resolution_summary) : null,
+      resolvedBy: row.resolved_by ? String(row.resolved_by) : null,
+      resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       lastActivityAt: String(row.last_activity_at),
@@ -323,11 +440,20 @@ export class SqliteCivicRepository implements CivicRepository {
     };
   }
 
-  private rowToReport(row: Record<string, unknown>, viewerId?: string | null): CivicReport {
-    const shareExact = Boolean(row.share_exact_location);
+  private rowToReport(
+    row: Record<string, unknown>,
+    viewerId?: string | null,
+    includeExactCoords = false
+  ): CivicReport {
+    const shareExact = Boolean(row.share_exact_location) || includeExactCoords;
     const coords = obfuscateCoordinates(
       typeof row.lat === "number" ? row.lat : null,
       typeof row.lng === "number" ? row.lng : null,
+      shareExact
+    );
+    const origCoords = obfuscateCoordinates(
+      typeof row.original_lat === "number" ? row.original_lat : (typeof row.lat === "number" ? row.lat : null),
+      typeof row.original_lng === "number" ? row.original_lng : (typeof row.lng === "number" ? row.lng : null),
       shareExact
     );
 
@@ -371,7 +497,14 @@ export class SqliteCivicRepository implements CivicRepository {
       city: String(row.city ?? ""),
       lat: coords.lat,
       lng: coords.lng,
-      shareExactLocation: shareExact,
+      shareExactLocation: Boolean(row.share_exact_location),
+      locationSource: (row.location_source as LocationSource) || "manual_text",
+      locationAccuracyMeters:
+        typeof row.location_accuracy_meters === "number" ? row.location_accuracy_meters : null,
+      formattedAddress: row.formatted_address ? String(row.formatted_address) : null,
+      originalLat: origCoords.lat,
+      originalLng: origCoords.lng,
+      originalArea: row.original_area ? String(row.original_area) : String(row.approximate_area),
       matchType: (row.match_type as CivicReport["matchType"]) ?? "original",
       matchConfidence: Number(row.match_confidence ?? 1.0),
       matchSignals: parseJson(String(row.match_signals ?? "{}"), {}),
@@ -993,14 +1126,17 @@ export class SqliteCivicRepository implements CivicRepository {
     }
 
     const reportId = crypto.randomUUID();
+    const locSource: LocationSource = input.locationSource ?? "manual_text";
     this.db
       .prepare(
         `INSERT INTO reports (
           id, issue_id, author_id, caption, category, media_url, media_type, media_mime,
           media_size, sha256_hash, perceptual_hash, color_histogram, ai_analysis,
           text_embedding, approximate_area, city, lat, lng, share_exact_location,
+          location_source, location_accuracy_meters, formatted_address,
+          original_lat, original_lng, original_area,
           match_type, match_confidence, match_signals, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         reportId,
@@ -1022,12 +1158,29 @@ export class SqliteCivicRepository implements CivicRepository {
         input.lat,
         input.lng,
         Number(input.shareExactLocation),
+        locSource,
+        input.locationAccuracyMeters ?? null,
+        input.formattedAddress ?? null,
+        input.lat,
+        input.lng,
+        input.approximateArea,
         matchType,
         matchConfidence,
         JSON.stringify(matchSignals),
         now,
         now
       );
+
+    this.recordAuditLog({
+      issueId: targetIssueId,
+      actorId: input.authorId,
+      action: matchedExistingIssue ? "report_linked" : "report_submitted",
+      newValue: "reported",
+      note: matchedExistingIssue
+        ? `Linked report ${reportId.slice(0, 8)} (${matchType.replace(/_/g, " ")}) near ${input.approximateArea}`
+        : `Citizen submitted report ${reportId.slice(0, 8)} (${input.category.replace(/_/g, " ")})`,
+      createdAt: now,
+    });
 
     if (matchedExistingIssue) {
       this.db
@@ -1235,16 +1388,21 @@ export class SqliteCivicRepository implements CivicRepository {
 
   async getIssueDetail(
     issueId: string,
-    viewerId?: string | null
+    viewerId?: string | null,
+    options?: { includeInternal?: boolean; includeExactCoords?: boolean }
   ): Promise<{
     issue: CivicIssue;
     reports: CivicReport[];
     updates: IssueUpdateItem[];
+    auditLogs: IssueAuditLogItem[];
   } | null> {
     const issueRow = this.db.prepare("SELECT * FROM civic_issues WHERE id = ?").get(issueId) as
       | Record<string, unknown>
       | undefined;
     if (!issueRow) return null;
+
+    const includeInternal = Boolean(options?.includeInternal);
+    const includeExactCoords = Boolean(options?.includeExactCoords);
 
     const reportRows = this.db
       .prepare(
@@ -1253,7 +1411,7 @@ export class SqliteCivicRepository implements CivicRepository {
                 p.home_city AS author_city, p.role AS author_role
          FROM reports r
          JOIN profiles p ON p.id = r.author_id
-         WHERE r.issue_id = ? AND r.is_hidden = 0
+         WHERE r.issue_id = ? ${includeInternal ? "" : "AND r.is_hidden = 0"}
          ORDER BY r.created_at ASC`
       )
       .all(issueId) as Array<Record<string, unknown>>;
@@ -1265,14 +1423,22 @@ export class SqliteCivicRepository implements CivicRepository {
                 p.home_city AS author_city, p.role AS author_role
          FROM issue_updates u
          JOIN profiles p ON p.id = u.author_id
-         WHERE u.issue_id = ?
+         WHERE u.issue_id = ? ${includeInternal ? "" : "AND COALESCE(u.is_internal, 0) = 0"}
          ORDER BY u.created_at DESC`
       )
       .all(issueId) as Array<Record<string, unknown>>;
 
+    const auditRows = this.db
+      .prepare(
+        `SELECT * FROM issue_audit_logs
+         WHERE issue_id = ? ${includeInternal ? "" : "AND action <> 'internal_note'"}
+         ORDER BY created_at DESC`
+      )
+      .all(issueId) as Array<Record<string, unknown>>;
+
     return {
-      issue: this.rowToIssue(issueRow, viewerId),
-      reports: reportRows.map((r) => this.rowToReport(r, viewerId)),
+      issue: this.rowToIssue(issueRow, viewerId, null, null, includeExactCoords),
+      reports: reportRows.map((r) => this.rowToReport(r, viewerId, includeExactCoords)),
       updates: updateRows.map((u) => ({
         id: String(u.id),
         issueId: String(u.issue_id),
@@ -1284,7 +1450,20 @@ export class SqliteCivicRepository implements CivicRepository {
         mediaType: (u.media_type as "image" | "video" | null) ?? null,
         previousStatus: (u.previous_status as IssueStatus | null) ?? null,
         newStatus: (u.new_status as IssueStatus | null) ?? null,
+        isInternal: Boolean(u.is_internal),
         createdAt: String(u.created_at),
+      })),
+      auditLogs: auditRows.map((a) => ({
+        id: String(a.id),
+        issueId: String(a.issue_id),
+        actorId: a.actor_id ? String(a.actor_id) : null,
+        actorName: String(a.actor_name ?? "System"),
+        actorRole: (a.actor_role as UserRole) ?? "citizen",
+        action: String(a.action),
+        previousValue: a.previous_value ? String(a.previous_value) : null,
+        newValue: a.new_value ? String(a.new_value) : null,
+        note: String(a.note ?? ""),
+        createdAt: String(a.created_at),
       })),
     };
   }
@@ -1298,6 +1477,7 @@ export class SqliteCivicRepository implements CivicRepository {
     mediaType?: "image" | "video" | null;
     newStatus?: IssueStatus | null;
     verifiedAuthorityNote?: string | null;
+    isInternal?: boolean;
   }): Promise<IssueUpdateItem> {
     const issueRow = this.db
       .prepare("SELECT * FROM civic_issues WHERE id = ?")
@@ -1307,7 +1487,8 @@ export class SqliteCivicRepository implements CivicRepository {
     }
 
     const previousStatus = issueRow.status as IssueStatus;
-    const nextStatus = input.newStatus ?? null;
+    const isInternal = Boolean(input.isInternal);
+    const nextStatus = isInternal ? null : (input.newStatus ?? null);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
 
@@ -1315,8 +1496,8 @@ export class SqliteCivicRepository implements CivicRepository {
       .prepare(
         `INSERT INTO issue_updates (
           id, issue_id, author_id, update_type, content, media_url, media_type,
-          previous_status, new_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          previous_status, new_status, is_internal, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -1328,42 +1509,72 @@ export class SqliteCivicRepository implements CivicRepository {
         input.mediaType ?? null,
         nextStatus ? previousStatus : null,
         nextStatus,
+        Number(isInternal),
         now
       );
 
     if (nextStatus && nextStatus !== previousStatus) {
+      const resolvedPatch =
+        nextStatus === "resolved" || nextStatus === "verification_pending"
+          ? ", resolved_by = COALESCE(resolved_by, ?), resolved_at = COALESCE(resolved_at, ?)"
+          : "";
+      const params: Array<string | null> = [
+        nextStatus,
+        input.verifiedAuthorityNote ?? null,
+        ...(resolvedPatch ? [input.authorId, now] : []),
+        now,
+        now,
+        input.issueId,
+      ];
       this.db
         .prepare(
           `UPDATE civic_issues
-           SET status = ?, verified_authority_note = COALESCE(?, verified_authority_note),
+           SET status = ?, verified_authority_note = COALESCE(?, verified_authority_note)${resolvedPatch},
                last_activity_at = ?, updated_at = ?
            WHERE id = ?`
         )
-        .run(nextStatus, input.verifiedAuthorityNote ?? null, now, now, input.issueId);
-    } else {
+        .run(...params);
+    } else if (!isInternal) {
       this.db
         .prepare("UPDATE civic_issues SET last_activity_at = ?, updated_at = ? WHERE id = ?")
         .run(now, now, input.issueId);
     }
 
+    this.recordAuditLog({
+      issueId: input.issueId,
+      actorId: input.authorId,
+      action: isInternal
+        ? "internal_note"
+        : nextStatus
+        ? "status_change"
+        : input.updateType === "resolution_evidence"
+        ? "resolution_evidence"
+        : "public_update",
+      previousValue: nextStatus ? previousStatus : null,
+      newValue: nextStatus ?? null,
+      note: input.content.slice(0, 200),
+      createdAt: now,
+    });
+
     const updatedIssue = this.recomputeIssueStats(input.issueId)!;
 
-    // Notify followers
-    const followers = this.db
-      .prepare("SELECT user_id FROM issue_followers WHERE issue_id = ?")
-      .all(input.issueId) as Array<{ user_id: string }>;
+    if (!isInternal) {
+      const followers = this.db
+        .prepare("SELECT user_id FROM issue_followers WHERE issue_id = ?")
+        .all(input.issueId) as Array<{ user_id: string }>;
 
-    for (const f of followers) {
-      this.createNotification({
-        userId: f.user_id,
-        actorId: input.authorId,
-        type: nextStatus ? "status_change" : "community_update",
-        title: nextStatus
-          ? `Issue status changed to ${nextStatus.replace(/_/g, " ")}`
-          : `New update on ${updatedIssue.title}`,
-        body: input.content.slice(0, 140),
-        linkUrl: `/issues/${input.issueId}`,
-      });
+      for (const f of followers) {
+        this.createNotification({
+          userId: f.user_id,
+          actorId: input.authorId,
+          type: nextStatus ? "status_change" : "community_update",
+          title: nextStatus
+            ? `Issue status changed to ${nextStatus.replace(/_/g, " ")}`
+            : `New update on ${updatedIssue.title}`,
+          body: input.content.slice(0, 140),
+          linkUrl: `/issues/${input.issueId}`,
+        });
+      }
     }
 
     const author = (await this.getProfileById(input.authorId))!;
@@ -1384,14 +1595,17 @@ export class SqliteCivicRepository implements CivicRepository {
       mediaType: input.mediaType ?? null,
       previousStatus: nextStatus ? previousStatus : null,
       newStatus: nextStatus,
+      isInternal,
       createdAt: now,
     };
 
-    publishRealtimeEvent({
-      type: "update:created",
-      issueId: input.issueId,
-      payload: { update: item, issue: updatedIssue },
-    });
+    if (!isInternal) {
+      publishRealtimeEvent({
+        type: "update:created",
+        issueId: input.issueId,
+        payload: { update: item, issue: updatedIssue },
+      });
+    }
 
     return item;
   }
@@ -1591,6 +1805,354 @@ export class SqliteCivicRepository implements CivicRepository {
     }
 
     return this.recomputeIssueStats(issueId);
+  }
+
+  async listDepartments(): Promise<CivicDepartment[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM departments ORDER BY name ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((d) => ({
+      id: String(d.id),
+      name: String(d.name),
+      code: String(d.code),
+      description: String(d.description ?? ""),
+      isDemo: Boolean(d.is_demo),
+      createdAt: String(d.created_at),
+    }));
+  }
+
+  async upsertDepartment(input: {
+    id?: string;
+    name: string;
+    code: string;
+    description?: string;
+    isDemo?: boolean;
+  }): Promise<CivicDepartment> {
+    const now = new Date().toISOString();
+    const id = input.id ?? crypto.randomUUID();
+    const cleanCode = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "_");
+    const existing = this.db
+      .prepare("SELECT * FROM departments WHERE id = ? OR code = ?")
+      .get(id, cleanCode) as Record<string, unknown> | undefined;
+    if (existing) {
+      this.db
+        .prepare(
+          "UPDATE departments SET name = ?, code = ?, description = ?, is_demo = ? WHERE id = ?"
+        )
+        .run(
+          input.name.trim(),
+          cleanCode,
+          input.description?.trim() ?? String(existing.description ?? ""),
+          Number(input.isDemo ?? Boolean(existing.is_demo)),
+          String(existing.id)
+        );
+      return {
+        id: String(existing.id),
+        name: input.name.trim(),
+        code: cleanCode,
+        description: input.description?.trim() ?? String(existing.description ?? ""),
+        isDemo: input.isDemo ?? Boolean(existing.is_demo),
+        createdAt: String(existing.created_at),
+      };
+    }
+    this.db
+      .prepare(
+        "INSERT INTO departments (id, name, code, description, is_demo, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      )
+      .run(id, input.name.trim(), cleanCode, input.description?.trim() ?? "", Number(Boolean(input.isDemo)), now);
+    return {
+      id,
+      name: input.name.trim(),
+      code: cleanCode,
+      description: input.description?.trim() ?? "",
+      isDemo: Boolean(input.isDemo),
+      createdAt: now,
+    };
+  }
+
+  async listAuthorityIssues(filters?: {
+    search?: string;
+    category?: CivicCategory | "all";
+    status?: IssueStatus | "all";
+    priority?: PriorityLevel | "all";
+    departmentId?: string | "all";
+    area?: string;
+    dateFrom?: string;
+  }): Promise<CivicIssue[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM civic_issues ORDER BY last_activity_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    const allIssues = rows.map((row) => this.rowToIssue(row, null, null, null, true));
+    return filterAuthorityIssuesList(allIssues, filters);
+  }
+
+  async getAuthorityOverview(): Promise<AuthorityOverviewSummary> {
+    const issues = await this.listAuthorityIssues();
+    const totalReportsRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM reports")
+      .get() as { cnt: number };
+    const [departments, profiles] = await Promise.all([
+      this.listDepartments(),
+      this.listProfiles(),
+    ]);
+    const officers = profiles.filter(
+      (p) => !p.isSuspended && (p.role === "authority" || p.role === "moderator" || p.role === "admin")
+    );
+    const auditRows = this.db
+      .prepare("SELECT * FROM issue_audit_logs ORDER BY created_at DESC LIMIT 25")
+      .all() as Array<Record<string, unknown>>;
+    const recentAuditLogs: IssueAuditLogItem[] = auditRows.map((a) => ({
+      id: String(a.id),
+      issueId: String(a.issue_id),
+      actorId: a.actor_id ? String(a.actor_id) : null,
+      actorName: String(a.actor_name ?? "System"),
+      actorRole: (a.actor_role as UserRole) ?? "citizen",
+      action: String(a.action),
+      previousValue: a.previous_value ? String(a.previous_value) : null,
+      newValue: a.new_value ? String(a.new_value) : null,
+      note: String(a.note ?? ""),
+      createdAt: String(a.created_at),
+    }));
+
+    return buildAuthorityOverviewSummary({
+      issues,
+      totalReports: Number(totalReportsRow.cnt ?? 0),
+      departments,
+      officers,
+      recentAuditLogs,
+    });
+  }
+
+  async updateAuthorityIssueCase(
+    issueId: string,
+    actorId: string,
+    patch: AuthorityCasePatch
+  ): Promise<CivicIssue | null> {
+    const existing = this.db.prepare("SELECT * FROM civic_issues WHERE id = ?").get(issueId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) return null;
+
+    if (patch.status === "rejected" && !patch.rejectionReason?.trim()) {
+      throw new Error("Rejection reason is required when rejecting an issue.");
+    }
+    if (patch.status === "duplicate" && !patch.duplicateOfIssueId) {
+      throw new Error("Primary issue ID is required when marking an issue as duplicate.");
+    }
+
+    const now = new Date().toISOString();
+    const prevStatus = existing.status as IssueStatus;
+    const prevPriority = (existing.priority_level as PriorityLevel) ?? "medium";
+    const prevDept = existing.department_name ? String(existing.department_name) : null;
+    const prevAssigned = existing.assigned_to ? String(existing.assigned_to) : null;
+
+    let resolvedDeptName = patch.departmentName !== undefined ? patch.departmentName : prevDept;
+    if (patch.departmentId) {
+      const deptRow = this.db
+        .prepare("SELECT name FROM departments WHERE id = ?")
+        .get(patch.departmentId) as { name?: string } | undefined;
+      if (deptRow?.name) resolvedDeptName = deptRow.name;
+    } else if (patch.departmentId === null) {
+      resolvedDeptName = null;
+    }
+
+    const nextStatus = patch.status ?? prevStatus;
+    const nextCategory = patch.category ?? (existing.category as CivicCategory);
+    const nextPriority = patch.priorityLevel ?? prevPriority;
+    const nextAssigned = patch.assignedTo !== undefined ? patch.assignedTo : prevAssigned;
+    const nextEta =
+      patch.expectedCompletionDate !== undefined
+        ? patch.expectedCompletionDate
+        : (existing.expected_completion_date ? String(existing.expected_completion_date) : null);
+
+    const isResolution = nextStatus === "resolved" || nextStatus === "verification_pending";
+    const nextResolvedBy = isResolution
+      ? (existing.resolved_by ? String(existing.resolved_by) : actorId)
+      : existing.resolved_by ? String(existing.resolved_by) : null;
+    const nextResolvedAt = isResolution
+      ? (existing.resolved_at ? String(existing.resolved_at) : now)
+      : existing.resolved_at ? String(existing.resolved_at) : null;
+
+    this.db
+      .prepare(
+        `UPDATE civic_issues
+         SET status = ?, category = ?, priority_level = ?,
+             department_id = ?, department_name = ?, assigned_to = ?,
+             expected_completion_date = ?,
+             rejection_reason = COALESCE(?, rejection_reason),
+             duplicate_of_issue_id = COALESCE(?, duplicate_of_issue_id),
+             resolution_summary = COALESCE(?, resolution_summary),
+             verified_authority_note = COALESCE(?, verified_authority_note),
+             resolved_by = ?, resolved_at = ?,
+             last_activity_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextStatus,
+        nextCategory,
+        nextPriority,
+        patch.departmentId !== undefined ? patch.departmentId : (existing.department_id ? String(existing.department_id) : null),
+        resolvedDeptName,
+        nextAssigned,
+        nextEta,
+        patch.rejectionReason ?? null,
+        patch.duplicateOfIssueId ?? null,
+        patch.resolutionSummary ?? null,
+        patch.verifiedAuthorityNote ?? null,
+        nextResolvedBy,
+        nextResolvedAt,
+        now,
+        now,
+        issueId
+      );
+
+    if (patch.priorityLevel && patch.priorityLevel !== prevPriority) {
+      this.recordAuditLog({
+        issueId,
+        actorId,
+        action: "priority_change",
+        previousValue: prevPriority,
+        newValue: patch.priorityLevel,
+        note: `Priority changed from ${prevPriority} to ${patch.priorityLevel}.`,
+        createdAt: now,
+      });
+    }
+    if (patch.departmentId !== undefined || patch.departmentName !== undefined || patch.assignedTo !== undefined) {
+      this.recordAuditLog({
+        issueId,
+        actorId,
+        action: "assignment_change",
+        previousValue: prevDept ?? prevAssigned ?? "Unassigned",
+        newValue: resolvedDeptName ?? nextAssigned ?? "Unassigned",
+        note: `Assigned to ${resolvedDeptName ?? "Unassigned"}${nextAssigned ? ` (officer ${nextAssigned.slice(0, 8)})` : ""}.`,
+        createdAt: now,
+      });
+    }
+    if (patch.status && patch.status !== prevStatus) {
+      const statusMsg =
+        patch.publicUpdate?.trim() ||
+        patch.resolutionSummary?.trim() ||
+        patch.rejectionReason?.trim() ||
+        `Official case status updated from ${prevStatus.replace(/_/g, " ")} to ${patch.status.replace(/_/g, " ")}.`;
+      this.db
+        .prepare(
+          `INSERT INTO issue_updates (
+            id, issue_id, author_id, update_type, content,
+            previous_status, new_status, is_internal, created_at
+          ) VALUES (?, ?, ?, 'status_change', ?, ?, ?, 0, ?)`
+        )
+        .run(crypto.randomUUID(), issueId, actorId, statusMsg, prevStatus, patch.status, now);
+
+      this.recordAuditLog({
+        issueId,
+        actorId,
+        action: "status_change",
+        previousValue: prevStatus,
+        newValue: patch.status,
+        note: statusMsg,
+        createdAt: now,
+      });
+
+      const followers = this.db
+        .prepare("SELECT user_id FROM issue_followers WHERE issue_id = ?")
+        .all(issueId) as Array<{ user_id: string }>;
+      for (const f of followers) {
+        this.createNotification({
+          userId: f.user_id,
+          actorId,
+          type: "status_change",
+          title: `Issue status changed to ${patch.status.replace(/_/g, " ")}`,
+          body: statusMsg.slice(0, 140),
+          linkUrl: `/issues/${issueId}`,
+        });
+      }
+    } else if (patch.publicUpdate?.trim()) {
+      await this.addIssueUpdate({
+        issueId,
+        authorId: actorId,
+        updateType: "community_update",
+        content: patch.publicUpdate.trim(),
+        verifiedAuthorityNote: patch.verifiedAuthorityNote ?? null,
+        isInternal: false,
+      });
+    }
+
+    if (patch.internalNote?.trim()) {
+      await this.addIssueUpdate({
+        issueId,
+        authorId: actorId,
+        updateType: "moderator_note",
+        content: patch.internalNote.trim(),
+        isInternal: true,
+      });
+    }
+
+    const updated = this.recomputeIssueStats(issueId)!;
+    publishRealtimeEvent({
+      type: "issue:updated",
+      issueId,
+      payload: { issue: updated },
+    });
+    return updated;
+  }
+
+  async verifyIssueResolution(
+    issueId: string,
+    actorId: string,
+    action: "confirm_fixed" | "reopen",
+    reason?: string
+  ): Promise<CivicIssue | null> {
+    const existing = this.db.prepare("SELECT * FROM civic_issues WHERE id = ?").get(issueId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) return null;
+
+    const prevStatus = existing.status as IssueStatus;
+    if (prevStatus !== "verification_pending" && prevStatus !== "resolved") {
+      throw new Error("Resolution verification is only available for resolved or pending-verification issues.");
+    }
+
+    const nextStatus: IssueStatus = action === "confirm_fixed" ? "resolved" : "reopened";
+    const now = new Date().toISOString();
+    const msg =
+      action === "confirm_fixed"
+        ? reason?.trim() || "Reporting citizen confirmed this issue is resolved."
+        : reason?.trim() || "Citizen reported that the issue still persists and reopened the case.";
+
+    this.db
+      .prepare(
+        `UPDATE civic_issues
+         SET status = ?, last_activity_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(nextStatus, now, now, issueId);
+
+    this.db
+      .prepare(
+        `INSERT INTO issue_updates (
+          id, issue_id, author_id, update_type, content,
+          previous_status, new_status, is_internal, created_at
+        ) VALUES (?, ?, ?, 'status_change', ?, ?, ?, 0, ?)`
+      )
+      .run(crypto.randomUUID(), issueId, actorId, msg, prevStatus, nextStatus, now);
+
+    this.recordAuditLog({
+      issueId,
+      actorId,
+      action: action === "confirm_fixed" ? "citizen_confirmed_fix" : "citizen_reopened",
+      previousValue: prevStatus,
+      newValue: nextStatus,
+      note: msg,
+      createdAt: now,
+    });
+
+    const updated = this.recomputeIssueStats(issueId)!;
+    publishRealtimeEvent({
+      type: "issue:updated",
+      issueId,
+      payload: { issue: updated },
+    });
+    return updated;
   }
 
   async toggleReportLike(reportId: string, userId: string): Promise<{ liked: boolean; likeCount: number }> {
@@ -1970,7 +2532,7 @@ export class SqliteCivicRepository implements CivicRepository {
   async listRecentUpdates(
     limit = 30
   ): Promise<Array<IssueUpdateItem & { issueTitle: string; issueStatus: IssueStatus }>> {
-    const rows = this.db
+      const rows = this.db
       .prepare(
         `SELECT u.*, i.title AS issue_title, i.status AS issue_status,
                 p.display_name AS author_name, p.avatar_url AS author_avatar,
@@ -1978,6 +2540,7 @@ export class SqliteCivicRepository implements CivicRepository {
          FROM issue_updates u
          JOIN civic_issues i ON i.id = u.issue_id
          JOIN profiles p ON p.id = u.author_id
+         WHERE COALESCE(u.is_internal, 0) = 0
          ORDER BY u.created_at DESC
          LIMIT ?`
       )
@@ -1996,6 +2559,7 @@ export class SqliteCivicRepository implements CivicRepository {
       mediaType: (u.media_type as "image" | "video" | null) ?? null,
       previousStatus: (u.previous_status as IssueStatus | null) ?? null,
       newStatus: (u.new_status as IssueStatus | null) ?? null,
+      isInternal: Boolean(u.is_internal),
       createdAt: String(u.created_at),
     }));
   }

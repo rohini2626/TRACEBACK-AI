@@ -118,10 +118,26 @@ export async function requireAuthenticatedUser(): Promise<UserProfile> {
   return user;
 }
 
-export async function requireModeratorUser(): Promise<UserProfile> {
+export function isAuthorityRole(role: UserProfile["role"] | undefined): boolean {
+  return role === "authority" || role === "moderator" || role === "admin";
+}
+
+export async function requireAuthorityUser(): Promise<UserProfile> {
   const user = await requireAuthenticatedUser();
-  if (user.role !== "moderator" && user.role !== "admin") {
-    throw new AuthError("Moderator permissions required.", 403);
+  if (!isAuthorityRole(user.role)) {
+    throw new AuthError("Authority or moderator permissions required.", 403);
+  }
+  return user;
+}
+
+export async function requireModeratorUser(): Promise<UserProfile> {
+  return requireAuthorityUser();
+}
+
+export async function requireAdminUser(): Promise<UserProfile> {
+  const user = await requireAuthenticatedUser();
+  if (user.role !== "admin") {
+    throw new AuthError("Administrator permissions required.", 403);
   }
   return user;
 }

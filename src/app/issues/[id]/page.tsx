@@ -20,9 +20,11 @@ import {
 import {
   CATEGORY_META,
   ISSUE_STATUSES,
+  PRIORITY_META,
   STATUS_META,
   type CivicIssue,
   type CivicReport,
+  type IssueAuditLogItem,
   type IssueStatus,
   type IssueUpdateItem,
 } from "@/types/civic";
@@ -38,6 +40,9 @@ export default function IssueDetailPage() {
   const [issue, setIssue] = useState<CivicIssue | null>(null);
   const [reports, setReports] = useState<CivicReport[]>([]);
   const [updates, setUpdates] = useState<IssueUpdateItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<IssueAuditLogItem[]>([]);
+  const [reopenReason, setReopenReason] = useState("");
+  const [verifyingResolution, setVerifyingResolution] = useState(false);
   const [loading, setLoading] = useState(true);
   const [following, setFollowing] = useState(false);
 
@@ -55,10 +60,12 @@ export default function IssueDetailPage() {
         issue: CivicIssue;
         reports: CivicReport[];
         updates: IssueUpdateItem[];
+        auditLogs?: IssueAuditLogItem[];
       };
       setIssue(data.issue);
       setReports(data.reports);
       setUpdates(data.updates);
+      setAuditLogs(data.auditLogs ?? []);
       setFollowing(Boolean(data.issue.isFollowing));
     }
     setLoading(false);
@@ -168,6 +175,39 @@ export default function IssueDetailPage() {
     }
   };
 
+  const handleVerifyResolution = async (action: "confirm_fixed" | "reopen") => {
+    if (!user) {
+      setFeedback("Sign in to confirm resolution or reopen this issue.");
+      return;
+    }
+    setVerifyingResolution(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/issues/${id}/verify-resolution`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          reason: action === "reopen" ? reopenReason.trim() || undefined : undefined,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setFeedback(data.error ?? "Unable to record resolution verification.");
+        return;
+      }
+      setReopenReason("");
+      setFeedback(
+        action === "confirm_fixed"
+          ? "Thank you — resolution confirmed."
+          : "Issue reopened for further authority review."
+      );
+      fetchIssue();
+    } finally {
+      setVerifyingResolution(false);
+    }
+  };
+
   if (loading) {
     return <div className="civic-card p-8 text-sm text-slate-500">Loading shared civic issue...</div>;
   }
@@ -185,7 +225,16 @@ export default function IssueDetailPage() {
 
   const catMeta = CATEGORY_META[issue.category] ?? CATEGORY_META.other;
   const statusMeta = STATUS_META[issue.status];
-  const isMod = user?.role === "moderator" || user?.role === "admin";
+  const prioMeta = PRIORITY_META[issue.priorityLevel ?? "medium"];
+  const isMod = user?.role === "authority" || user?.role === "moderator" || user?.role === "admin";
+  const canVerifyResolution = Boolean(
+    user &&
+      (issue.status === "verification_pending" || issue.status === "resolved") &&
+      (issue.createdBy === user.id ||
+        reports.some((r) => r.authorId === user.id) ||
+        following ||
+        isMod)
+  );
 
   return (
     <div className="space-y-6">
@@ -214,6 +263,19 @@ export default function IssueDetailPage() {
               <span className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-0.5 text-xs font-medium capitalize">
                 Severity: {issue.severity}
               </span>
+              <span className={`rounded-lg border px-2.5 py-0.5 text-xs font-medium ${prioMeta.badgeClass}`}>
+                Priority: {prioMeta.label}
+              </span>
+              {issue.departmentName && (
+                <span className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-0.5 text-xs font-medium">
+                  Dept: {issue.departmentName}
+                </span>
+              )}
+              {issue.expectedCompletionDate && (
+                <span className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-0.5 text-xs font-medium">
+                  ETA: {issue.expectedCompletionDate}
+                </span>
+              )}
             </div>
 
             <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100">
@@ -309,6 +371,56 @@ export default function IssueDetailPage() {
           </div>
         </div>
 
+        {canVerifyResolution && (
+          <div className="rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/70 dark:bg-teal-950/30 p-4 space-y-2.5 text-xs">
+            <p className="font-semibold text-teal-950 dark:text-teal-200">
+              {issue.status === "verification_pending"
+                ? "Authority marked this issue ready for citizen verification"
+                : "Citizen Resolution Check"}
+            </p>
+            <p className="text-teal-900/80 dark:text-teal-300">
+              Confirm if the problem has been fixed on site, or reopen the case if the problem still exists.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                disabled={verifyingResolution}
+                onClick={() => handleVerifyResolution("confirm_fixed")}
+                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Confirm Fixed
+              </button>
+              <input
+                type="text"
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                placeholder="Reason if issue still persists (optional)..."
+                className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                disabled={verifyingResolution}
+                onClick={() => handleVerifyResolution("reopen")}
+                className="rounded-lg border border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 px-3.5 py-1.5 font-medium text-orange-800 dark:text-orange-200 hover:bg-orange-100 disabled:opacity-50"
+              >
+                Reopen Issue
+              </button>
+            </div>
+          </div>
+        )}
+
+        {issue.rejectionReason && issue.status === "rejected" && (
+          <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/30 p-3.5 text-xs text-rose-900 dark:text-rose-200">
+            <strong>Rejection reason:</strong> {issue.rejectionReason}
+          </div>
+        )}
+
+        {issue.resolutionSummary && (
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 text-xs text-emerald-900 dark:text-emerald-200">
+            <strong>Resolution summary:</strong> {issue.resolutionSummary}
+          </div>
+        )}
+
         {issue.lat !== null && issue.lng !== null && (
           <div className="pt-2 space-y-1.5">
             <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -393,6 +505,8 @@ export default function IssueDetailPage() {
                 <p>{r.caption}</p>
                 <p className="text-[11px] text-slate-500">
                   {r.approximateArea} • {new Date(r.createdAt).toLocaleString()}
+                  {r.locationSource ? ` • Source: ${r.locationSource.replace(/_/g, " ")}` : ""}
+                  {r.locationAccuracyMeters ? ` (±${r.locationAccuracyMeters}m)` : ""}
                 </p>
               </div>
             </div>
@@ -508,6 +622,27 @@ export default function IssueDetailPage() {
               </ol>
             )}
           </div>
+
+          {auditLogs.length > 0 && (
+            <div className="civic-card p-4 space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Public Case &amp; Status History ({auditLogs.length})
+              </h3>
+              <ol className="space-y-2 text-[11px]">
+                {auditLogs.slice(0, 12).map((log) => (
+                  <li key={log.id} className="border-l-2 border-[var(--border-subtle)] pl-2.5">
+                    <div className="flex items-center justify-between text-slate-500">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        {log.action.replace(/_/g, " ")} • {log.actorName}
+                      </span>
+                      <span>{new Date(log.createdAt).toLocaleString()}</span>
+                    </div>
+                    {log.note && <p className="text-slate-600 dark:text-slate-400">{log.note}</p>}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
         </div>
       </div>
     </div>

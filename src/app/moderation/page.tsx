@@ -64,7 +64,7 @@ export default function ModerationPage() {
     }
   };
 
-  if (!loading && (!user || (user.role !== "moderator" && user.role !== "admin"))) {
+  if (!loading && (!user || (user.role !== "authority" && user.role !== "moderator" && user.role !== "admin"))) {
     return (
       <div className="civic-card mx-auto max-w-lg p-6 text-center space-y-3">
         <ShieldCheck className="mx-auto h-8 w-8 text-slate-400" />
@@ -85,7 +85,10 @@ export default function ModerationPage() {
         <div>
           <h1 className="text-2xl font-semibold">Moderator &amp; Civic Triage Console</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Review community flags, verify duplicate connections, update issue tracking status, and enforce spam policies.
+            Review community flags, verify duplicate connections, update issue tracking status, and enforce spam policies.{" "}
+            <Link href="/authority" className="font-medium text-[#0F52BA] underline">
+              Open full Authority Operations Portal →
+            </Link>
           </p>
         </div>
       </div>

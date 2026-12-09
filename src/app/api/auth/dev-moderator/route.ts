@@ -18,15 +18,15 @@ export async function POST() {
 
   const repo = getRepository();
   const profile = await repo.upsertProfile({
-    phone: "+10000000001",
-    displayName: "Civic Moderator (Dev)",
+    email: "authority-dev@traceback.local",
+    displayName: "Civic Authority Officer (Dev)",
     homeCity: "Civic Center",
     preferredArea: "Downtown",
-    role: "moderator",
+    role: "authority",
   });
 
-  if (profile.role !== "moderator") {
-    await repo.setUserRoleOrSuspension(profile.id, { role: "moderator" });
+  if (profile.role !== "authority" && profile.role !== "admin" && profile.role !== "moderator") {
+    await repo.setUserRoleOrSuspension(profile.id, { role: "authority" });
   }
   const updated = (await repo.getProfileById(profile.id))!;
 
